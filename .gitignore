@@ -1,0 +1,18 @@
+# build
+/target/
+node_modules/
+dist/
+# runtime
+/storage/*
+!/storage/.gitkeep
+/models/*
+!/models/.gitkeep
+.env
+*.part
+# os/editor
+.DS_Store
+.idea/
+.vscode/
+engines/whisper/.venv/
+__pycache__/
+*.pyc

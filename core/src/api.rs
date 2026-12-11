@@ -1,0 +1,355 @@
+//! Handler HTTP. Kontrak lengkap: shared/contracts/openapi.yaml
+use crate::{
+    auth,
+    error::ApiError,
+    jobs::{Job, JobKind},
+    media,
+    options::{EffectiveOptions, ProcessingOptions},
+    sources, transcript, tus, upload,
+    storage::MediaRecord,
+    url_guard, SharedState,
+};
+use axum::{
+    body::Body,
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{header, HeaderValue, Method, StatusCode},
+    middleware,
+    response::{sse::{Event, KeepAlive, Sse}, IntoResponse, Response},
+    routing::{any, get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::convert::Infallible;
+use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
+use tower::ServiceExt;
+use tower_http::{
+    cors::CorsLayer,
+    limit::RequestBodyLimitLayer,
+    services::{ServeDir, ServeFile},
+    trace::TraceLayer,
+};
+use uuid::Uuid;
+
+pub fn router(state: SharedState) -> Router {
+    let limit = state.config.max_upload_bytes.saturating_add(1024 * 1024) as usize;
+
+    let origins: Vec<HeaderValue> = state.config.cors_origins.iter().filter_map(|o| o.parse().ok()).collect();
+    let cors = CorsLayer::new()
+        .allow_origin(origins)
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::HEAD])
+        .allow_headers([header::CONTENT_TYPE, header::RANGE, "tus-resumable".parse().unwrap(), "upload-offset".parse().unwrap(), "upload-length".parse().unwrap(), "upload-metadata".parse().unwrap()]);
+
+    // Upload multipart: batas ukuran khusus (streaming ke disk). tus: tanpa batas bawaan axum.
+    let uploads = Router::new()
+        .route("/api/uploads", post(upload::upload))
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(limit));
+    let tus_routes = Router::new()
+        .route("/api/tus", any(tus_collection))
+        .route("/api/tus/:id", any(tus_item))
+        .layer(DefaultBodyLimit::disable());
+
+    let mut app = Router::new()
+        .merge(uploads)
+        .merge(tus_routes)
+        .route("/api/health", get(health))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/me", get(auth::me))
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/sources/validate", post(validate_source))
+        .route("/api/sources/resolve", post(resolve_source))
+        .route("/api/media", get(list_media))
+        .route("/api/media/:id", get(get_media).delete(delete_media))
+        .route("/api/media/:id/stream", get(stream_media))
+        .route("/api/media/:id/prepare", post(prepare_media))
+        .route("/api/media/:id/transcribe", post(transcribe_media))
+        .route("/api/media/:id/transcript", get(get_transcript).delete(delete_transcript))
+        .route("/api/media/:id/transcript.vtt", get(transcript_vtt))
+        .route("/api/media/:id/transcript.srt", get(transcript_srt))
+        .route("/api/jobs", get(list_jobs))
+        .route("/api/jobs/:id", get(get_job))
+        .route("/api/jobs/:id/cancel", post(cancel_job))
+        .route("/api/jobs/:id/retry", post(retry_job))
+        .route("/api/events", get(events));
+
+    if let Some(dir) = &state.config.web_dir {
+        let index = ServeFile::new(dir.join("index.html"));
+        app = app.fallback_service(ServeDir::new(dir).fallback(index));
+    }
+
+    // Urutan: auth paling dalam, CORS di luarnya (preflight dijawab sebelum auth), lalu trace.
+    app.layer(middleware::from_fn_with_state(state.clone(), auth::require_auth))
+        .layer(cors)
+        .layer(middleware::from_fn_with_state(state.clone(), tus_capabilities))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+/// `CorsLayer` menjawab semua OPTIONS sendiri. OPTIONS tus yang BUKAN preflight CORS
+/// (tanpa Access-Control-Request-Method) harus tetap dijawab dengan kemampuan server tus.
+async fn tus_capabilities(State(st): State<SharedState>, req: Request, next: middleware::Next) -> Response {
+    if req.method() == Method::OPTIONS && req.uri().path().starts_with("/api/tus") && !req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD) {
+        return tus::options(State(st)).await;
+    }
+    next.run(req).await
+}
+
+fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
+    raw.parse().map_err(|_| ApiError::NotFound)
+}
+
+// ---------- tus (dispatch per metode) ----------
+
+async fn tus_collection(State(st): State<SharedState>, req: Request) -> Response {
+    match *req.method() {
+        Method::POST => tus::create(State(st), req.headers().clone()).await.into_response_lossy(),
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+async fn tus_item(State(st): State<SharedState>, Path(id): Path<String>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    match *req.method() {
+        Method::HEAD => tus::head(State(st), Path(id), headers).await.into_response_lossy(),
+        Method::PATCH => tus::patch(State(st), Path(id), headers, req.into_body()).await.into_response_lossy(),
+        Method::DELETE => tus::terminate(State(st), Path(id), headers).await.into_response_lossy(),
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+trait IntoResponseLossy {
+    fn into_response_lossy(self) -> Response;
+}
+impl IntoResponseLossy for Result<Response, ApiError> {
+    fn into_response_lossy(self) -> Response {
+        match self {
+            Ok(r) => r,
+            Err(e) => e.into_response(),
+        }
+    }
+}
+
+// ---------- health & settings ----------
+
+async fn health(State(st): State<SharedState>) -> Json<serde_json::Value> {
+    Json(json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "ffprobe": media::ffprobe_available().await,
+        "ffmpeg": media::tool_available("ffmpeg").await,
+        "max_upload_bytes": st.config.max_upload_bytes,
+        "features": {
+            "ytdlp": st.config.ytdlp_enabled,
+            "auth_required": st.auth.required(),
+            "transcription": transcription_status(&st).await,
+        },
+    }))
+}
+
+/// Status mesin transkripsi: dikonfigurasi, berjalan, dan folder audio-nya cocok dengan backend.
+async fn transcription_status(st: &SharedState) -> serde_json::Value {
+    let Some(client) = &st.engine else {
+        return json!({ "configured": false, "available": false, "engine": null, "model": null, "reason": "GENVORA_ENGINE_URL tidak diset" });
+    };
+    match client.health().await {
+        None => json!({ "configured": true, "available": false, "engine": null, "model": null, "reason": "Mesin tidak berjalan. Jalankan ./scripts/engine.sh" }),
+        Some(h) if !crate::same_path(&h.audio_root, &st.storage.audio_root()) => json!({
+            "configured": true, "available": false, "engine": h.engine, "model": h.model,
+            "reason": "Folder audio mesin berbeda dengan backend (samakan --audio-root)"
+        }),
+        Some(h) => json!({ "configured": true, "available": true, "engine": h.engine, "model": h.model, "reason": null }),
+    }
+}
+
+#[derive(Serialize)]
+struct SettingsResponse {
+    options: ProcessingOptions,
+    effective: EffectiveOptions,
+}
+
+fn settings_response(o: ProcessingOptions) -> Json<SettingsResponse> {
+    Json(SettingsResponse { effective: o.effective(), options: o })
+}
+
+async fn get_settings(State(st): State<SharedState>) -> Json<SettingsResponse> {
+    settings_response(st.options.read().await.clone())
+}
+
+async fn put_settings(State(st): State<SharedState>, Json(body): Json<ProcessingOptions>) -> Result<Json<SettingsResponse>, ApiError> {
+    let new = body.sanitized();
+    let mut guard = st.options.write().await;
+    st.storage.save_options(&new).await?;
+    *guard = new.clone();
+    Ok(settings_response(new))
+}
+
+// ---------- sumber online ----------
+
+#[derive(Deserialize)]
+struct UrlReq {
+    url: String,
+}
+
+async fn validate_source(State(st): State<SharedState>, Json(req): Json<UrlReq>) -> Json<serde_json::Value> {
+    Json(match url_guard::check(&req.url, st.config.allow_private_urls).await {
+        Ok(c) => json!({ "ok": true, "kind": c.kind, "normalized_url": c.normalized, "reason": null }),
+        Err(e) => json!({ "ok": false, "kind": null, "normalized_url": null, "reason": e.message() }),
+    })
+}
+
+async fn resolve_source(State(st): State<SharedState>, Json(req): Json<UrlReq>) -> Result<Json<sources::Resolved>, ApiError> {
+    if !st.config.ytdlp_enabled {
+        return Err(ApiError::Disabled("Ekstraksi yt-dlp tidak diaktifkan (set GENVORA_YTDLP_ENABLED=1).".into()));
+    }
+    let checked = url_guard::check(&req.url, st.config.allow_private_urls).await.map_err(|e| ApiError::BadRequest(e.message().to_string()))?;
+    let resolved = sources::resolve_ytdlp(&st.config.ytdlp_bin, &checked.normalized).await.map_err(ApiError::Unsupported)?;
+    Ok(Json(resolved))
+}
+
+// ---------- media ----------
+
+async fn list_media(State(st): State<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(json!({ "items": st.storage.list_records().await? })))
+}
+
+async fn get_media(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Json<MediaRecord>, ApiError> {
+    Ok(Json(st.storage.get_record(parse_id(&id)?).await?.ok_or(ApiError::NotFound)?))
+}
+
+async fn delete_media(State(st): State<SharedState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    let id = parse_id(&id)?;
+    st.jobs.purge_media(id).await?; // hentikan konversi yang sedang menulis ke folder ini
+    if st.storage.delete(id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
+/// Streaming dengan HTTP Range. Menyajikan salinan playback bila sudah ada; file asli tidak diubah.
+async fn stream_media(State(st): State<SharedState>, Path(id): Path<String>, req: Request<Body>) -> Result<Response, ApiError> {
+    let rec = st.storage.get_record(parse_id(&id)?).await?.ok_or(ApiError::NotFound)?;
+    let path = st.storage.stream_file(&rec).await;
+    let res = ServeFile::new(path).oneshot(req).await.map_err(|e| ApiError::Internal(format!("{e:?}")))?;
+    let mut res = res.map(Body::new).into_response();
+    res.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    Ok(res)
+}
+
+async fn prepare_media(State(st): State<SharedState>, Path(id): Path<String>) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let id = parse_id(&id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    if rec.browser_playable || rec.playback_file.is_some() {
+        return Err(ApiError::Conflict("Video ini sudah dapat diputar di browser".into()));
+    }
+    Ok((StatusCode::ACCEPTED, Json(st.jobs.enqueue(JobKind::PreparePlayback, Some(id)).await?)))
+}
+
+// ---------- transkrip ----------
+
+#[derive(Deserialize)]
+struct TranscribeReq {
+    #[serde(default)]
+    language: Option<String>,
+}
+
+async fn transcribe_media(State(st): State<SharedState>, Path(id): Path<String>, Json(req): Json<TranscribeReq>) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let id = parse_id(&id)?;
+    if st.engine.is_none() {
+        return Err(ApiError::Disabled("Mesin transkripsi tidak dikonfigurasi (GENVORA_ENGINE_URL).".into()));
+    }
+    let language = match req.language.as_deref().map(|l| l.trim().to_ascii_lowercase()) {
+        None => None,
+        Some(l) if l.is_empty() || l == "auto" => None,
+        Some(l) if crate::options::valid_language(&l) => Some(l),
+        Some(_) => return Err(ApiError::BadRequest("Kode bahasa tidak valid".into())),
+    };
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    if rec.info.audio.is_empty() {
+        return Err(ApiError::Conflict("Video ini tidak memiliki track audio".into()));
+    }
+    if rec.transcript.is_some() {
+        return Err(ApiError::Conflict("Transkrip sudah ada. Hapus dulu untuk membuat ulang.".into()));
+    }
+    let job = st.jobs.enqueue_with(JobKind::Transcribe, Some(id), Some(json!({ "language": language }))).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn get_transcript(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Json<transcript::Transcript>, ApiError> {
+    Ok(Json(st.storage.load_transcript(parse_id(&id)?).await?.ok_or(ApiError::NotFound)?))
+}
+
+async fn delete_transcript(State(st): State<SharedState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    let id = parse_id(&id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    if rec.transcript.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    st.storage.delete_transcript(id).await?;
+    st.storage.update_record(id, |r| r.transcript = None).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn transcript_text(st: &SharedState, id: &str, ext: &str) -> Result<Response, ApiError> {
+    let id = parse_id(id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let t = st.storage.load_transcript(id).await?.ok_or(ApiError::NotFound)?;
+    let (body, ctype) = match ext {
+        "vtt" => (transcript::to_vtt(&t), "text/vtt; charset=utf-8"),
+        _ => (transcript::to_srt(&t), "application/x-subrip; charset=utf-8"),
+    };
+    let mut res = body.into_response();
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if ext == "srt" {
+        let name = transcript::download_name(&rec.display_name, "srt");
+        h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).unwrap_or_else(|_| HeaderValue::from_static("attachment")));
+    }
+    Ok(res)
+}
+
+async fn transcript_vtt(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Response, ApiError> {
+    transcript_text(&st, &id, "vtt").await
+}
+
+async fn transcript_srt(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Response, ApiError> {
+    transcript_text(&st, &id, "srt").await
+}
+
+// ---------- jobs ----------
+
+async fn list_jobs(State(st): State<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(json!({ "items": st.jobs.list(200).await? })))
+}
+
+async fn get_job(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Json<Job>, ApiError> {
+    Ok(Json(st.jobs.get(parse_id(&id)?).await?.ok_or(ApiError::NotFound)?))
+}
+
+async fn cancel_job(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Json<Job>, ApiError> {
+    Ok(Json(st.jobs.cancel(parse_id(&id)?).await?))
+}
+
+async fn retry_job(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Json<Job>, ApiError> {
+    let job = st.jobs.get(parse_id(&id)?).await?.ok_or(ApiError::NotFound)?;
+    if let Some(m) = job.media_id {
+        if st.storage.get_record(m).await?.is_none() {
+            return Err(ApiError::Conflict("Media untuk job ini sudah dihapus".into()));
+        }
+    }
+    Ok(Json(st.jobs.retry(job.id).await?))
+}
+
+/// Server-Sent Events: setiap perubahan job dikirim sebagai event `job`.
+/// (SSE dipilih daripada WebSocket: aliran satu arah, reconnect otomatis, lewat HTTP biasa.)
+async fn events(State(st): State<SharedState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let stream = BroadcastStream::new(st.jobs.subscribe())
+        .filter_map(|r| r.ok())
+        .filter_map(|job| Event::default().event("job").json_data(&job).ok())
+        .map(Ok);
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}

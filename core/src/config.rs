@@ -1,0 +1,103 @@
+//! Konfigurasi dari environment variable. Lihat `.env.example`.
+use std::{net::SocketAddr, path::PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub bind: SocketAddr,
+    pub storage_dir: PathBuf,
+    pub max_upload_bytes: u64,
+    pub cors_origins: Vec<String>,
+    pub allow_remote: bool,
+    /// Jika diisi, hasil build web (`apps/web/dist`) disajikan oleh backend.
+    pub web_dir: Option<PathBuf>,
+    /// Kata sandi tunggal. Bila kosong, autentikasi mati (hanya aman di loopback).
+    pub password: Option<String>,
+    pub cookie_secure: bool,
+    pub session_ttl_secs: u64,
+    pub job_concurrency: usize,
+    /// Otomatis menyiapkan versi yang bisa diputar untuk MKV/HEVC/AC3 setelah upload.
+    pub auto_prepare: bool,
+    /// URL mesin AI lokal (worker Python). None = transkripsi tidak dikonfigurasi.
+    pub engine_url: Option<String>,
+    /// Otomatis membuat transkrip setelah upload (bila mesin ada dan subtitle tidak dimatikan).
+    pub auto_transcribe: bool,
+    pub ytdlp_enabled: bool,
+    pub ytdlp_bin: String,
+    /// Hanya untuk pengembangan/test: izinkan URL loopback/privat.
+    pub allow_private_urls: bool,
+}
+
+impl Config {
+    /// Konfigurasi aman untuk lokal/test.
+    pub fn local(storage_dir: PathBuf) -> Self {
+        Self {
+            bind: "127.0.0.1:8080".parse().unwrap(),
+            storage_dir,
+            max_upload_bytes: 2048 * 1024 * 1024,
+            cors_origins: vec![],
+            allow_remote: false,
+            web_dir: None,
+            password: None,
+            cookie_secure: false,
+            session_ttl_secs: 7 * 24 * 3600,
+            job_concurrency: 1,
+            auto_prepare: true,
+            engine_url: None,
+            auto_transcribe: false,
+            ytdlp_enabled: false,
+            ytdlp_bin: "yt-dlp".into(),
+            allow_private_urls: false,
+        }
+    }
+
+    pub fn from_env() -> Result<Self, String> {
+        let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let flag = |k: &str, default: bool| get(k).map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(default);
+        let num = |k: &str| -> Result<Option<u64>, String> {
+            get(k).map(|v| v.parse::<u64>().map_err(|_| format!("{k} harus angka"))).transpose()
+        };
+
+        let mut c = Config::local(get("GENVORA_STORAGE_DIR").unwrap_or_else(|| "./storage".into()).into());
+        c.bind = get("GENVORA_BIND")
+            .unwrap_or_else(|| "127.0.0.1:8080".into())
+            .parse()
+            .map_err(|e| format!("GENVORA_BIND tidak valid: {e}"))?;
+        c.allow_remote = flag("GENVORA_ALLOW_REMOTE", false);
+        c.password = get("GENVORA_PASSWORD");
+        if let Some(p) = &c.password {
+            if p.chars().count() < 8 {
+                return Err("GENVORA_PASSWORD minimal 8 karakter".into());
+            }
+        }
+        if !c.bind.ip().is_loopback() && !(c.allow_remote && c.password.is_some()) {
+            return Err("GENVORA_BIND bukan loopback. Untuk membuka ke jaringan set GENVORA_ALLOW_REMOTE=1 DAN GENVORA_PASSWORD (minimal 8 karakter), \
+                        dan pasang HTTPS (reverse proxy) di depannya."
+                .into());
+        }
+        c.max_upload_bytes = num("GENVORA_MAX_UPLOAD_MB")?.unwrap_or(2048).saturating_mul(1024 * 1024);
+        c.cors_origins = get("GENVORA_CORS_ORIGINS")
+            .unwrap_or_else(|| "http://localhost:5173,http://127.0.0.1:5173".into())
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        c.web_dir = get("GENVORA_WEB_DIR").map(PathBuf::from);
+        c.cookie_secure = flag("GENVORA_COOKIE_SECURE", false);
+        c.session_ttl_secs = num("GENVORA_SESSION_HOURS")?.unwrap_or(168).saturating_mul(3600);
+        c.job_concurrency = num("GENVORA_JOB_CONCURRENCY")?.unwrap_or(1).clamp(1, 8) as usize;
+        c.auto_prepare = flag("GENVORA_AUTO_PREPARE", true);
+        c.engine_url = match get("GENVORA_ENGINE_URL").as_deref() {
+            None => Some("http://127.0.0.1:8765".into()),
+            Some("off") | Some("none") => None,
+            Some(u) => Some(u.to_string()),
+        };
+        if let Some(u) = &c.engine_url {
+            crate::engine::EngineClient::from_url(u)?;
+        }
+        c.auto_transcribe = flag("GENVORA_AUTO_TRANSCRIBE", false);
+        c.ytdlp_enabled = flag("GENVORA_YTDLP_ENABLED", false);
+        c.ytdlp_bin = get("GENVORA_YTDLP_BIN").unwrap_or_else(|| "yt-dlp".into());
+        c.allow_private_urls = flag("GENVORA_ALLOW_PRIVATE_URLS", false);
+        Ok(c)
+    }
+}

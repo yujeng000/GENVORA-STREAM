@@ -1,0 +1,2 @@
+# Hanya dibutuhkan untuk mesin asli (mode --fake tidak butuh apa pun selain Python 3.9+).
+faster-whisper>=1.0.3,<2

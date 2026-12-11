@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Test E2E browser (Playwright + Chromium) untuk v0.3.
+
+Fase A (tanpa kata sandi): saklar terjemahan/dubbing, upload tus (termasuk koneksi diputus di tengah),
+konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
+Fase B (dengan kata sandi): login, sesi bertahan, transkripsi + subtitle di bawah autentikasi, logout.
+Mesin transkripsi yang dipakai adalah worker Python sungguhan dalam mode --fake (tanpa model).
+
+Prasyarat: pip install playwright && playwright install chromium; ffmpeg; `npm run build` di apps/web;
+`cargo build -p genvora-core`. Jalankan: python3 tests/end-to-end/smoke.py
+"""
+import os, pathlib, shutil, subprocess, sys, tempfile, time, urllib.request
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+PORT, FILE_PORT, ENGINE_PORT = 18080, 18081, 18090
+BASE = f"http://127.0.0.1:{PORT}"
+tmp = pathlib.Path(tempfile.mkdtemp(prefix="genvora-e2e-"))
+procs = []
+
+def ffmpeg(*args):
+    subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True)
+
+def start_engine(name):
+    p = subprocess.Popen([sys.executable, str(ROOT / "engines/whisper/server.py"), "--fake", "--port", str(ENGINE_PORT),
+                          "--audio-root", str(tmp / name / "audio")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    procs.append(p)
+    for _ in range(40):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{ENGINE_PORT}/health"); return p
+        except Exception: time.sleep(0.25)
+    sys.exit("mesin tidak siap")
+
+def start_server(name, **extra):
+    env = {**os.environ, "GENVORA_BIND": f"127.0.0.1:{PORT}", "GENVORA_STORAGE_DIR": str(tmp / name),
+           "GENVORA_WEB_DIR": str(ROOT / "apps/web/dist"), "GENVORA_ENGINE_URL": f"http://127.0.0.1:{ENGINE_PORT}", **extra}
+    p = subprocess.Popen([str(ROOT / "target/debug/genvora-core")], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    procs.append(p)
+    for _ in range(80):
+        try:
+            urllib.request.urlopen(BASE + "/api/health"); return p
+        except Exception: time.sleep(0.25)
+    sys.exit("backend tidak siap")
+
+def stop(p):
+    p.terminate(); p.wait(); procs.remove(p)
+
+def cues_loaded(pg, timeout=15000):
+    """Subtitle benar-benar dimuat browser dari /transcript.vtt (bukan sekadar elemen <track>)."""
+    pg.wait_for_function("""() => { const t = document.querySelector('video')?.textTracks[0];
+        if (!t) return false; if (t.mode === 'disabled') t.mode = 'hidden'; return !!t.cues && t.cues.length > 0; }""", timeout=timeout)
+    return pg.evaluate("document.querySelector('video').textTracks[0].cues.length")
+
+def video_plays(pg, timeout=15000):
+    pg.wait_for_selector("video", timeout=timeout)
+    pg.wait_for_function("document.querySelector('video').readyState>=1", timeout=timeout)
+    assert not pg.evaluate("!!document.querySelector('video').error"), "elemen video melaporkan error"
+
+try:
+    subprocess.run(["cargo", "build", "-q", "-p", "genvora-core"], cwd=ROOT, check=True)
+    # --- bahan uji ---
+    mp4 = tmp / "kecil.mp4"
+    ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x180:rate=15:duration=2", "-f", "lavfi", "-i", "sine=duration=2",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-shortest", str(mp4))
+    mkv = tmp / "film.mkv"
+    ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x180:rate=15:duration=2", "-f", "lavfi", "-i", "sine=duration=2",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(mkv))
+    besar = tmp / "besar.mp4"   # > 8 MB agar upload terbagi minimal 2 potongan
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=14", "-c:v", "libx264", "-b:v", "14M",
+           "-maxrate", "14M", "-bufsize", "14M", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(besar))
+    assert besar.stat().st_size > 9 * 1024 * 1024, "file uji terlalu kecil untuk menguji potongan"
+
+    panjang = tmp / "panjang.mp4"   # 14 dtk -> mesin fake menghasilkan 5 segmen (tiap 3 dtk)
+    ffmpeg("-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=14", "-f", "lavfi", "-i", "sine=duration=14",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-shortest", str(panjang))
+
+    # ===== FASE A =====
+    eng = start_engine("a")
+    srv = start_server("a", GENVORA_ALLOW_PRIVATE_URLS="1")
+    files = subprocess.Popen([sys.executable, "-m", "http.server", str(FILE_PORT), "--bind", "127.0.0.1", "--directory", str(tmp)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); procs.append(files)
+    time.sleep(0.6)
+
+    with sync_playwright() as p:
+        b = p.chromium.launch(); ctx = b.new_context(); pg = ctx.new_page()
+        errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
+
+        # 1. saklar terjemahan/dubbing
+        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": True, "subtitle_mode": "both", "target_language": "id"})
+        pg.goto(BASE + "/settings"); pg.wait_for_selector(".lanes")
+        sw = lambda n: pg.locator(f'.lanes [role=switch][aria-label^="{n}"]')
+        assert sw("Terjemahan").get_attribute("aria-checked") == "true"
+        sw("Terjemahan").click(); pg.wait_for_timeout(400)
+        assert sw("Dubbing").get_attribute("aria-checked") == "false" and sw("Dubbing").is_disabled()
+        sw("Terjemahan").click(); pg.wait_for_timeout(400)
+        assert pg.locator(".lanes-foot strong").inner_text() == "Dubbing AI"
+        print("OK 1  saklar terjemahan/dubbing")
+
+        # 2. upload tus + pemutaran
+        pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(mp4))
+        pg.click("text=Tonton sekarang"); video_plays(pg)
+        print("OK 2  upload tus + putar MP4")
+
+        # 3. upload besar dengan koneksi diputus di PATCH kedua -> otomatis dilanjutkan
+        seen = {"patch": 0, "aborted": 0}
+        def flaky(route):
+            if route.request.method == "PATCH":
+                seen["patch"] += 1
+                if seen["patch"] == 2:
+                    seen["aborted"] += 1; return route.abort("connectionreset")
+            route.continue_()
+        pg.route("**/api/tus/*", flaky)
+        pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(besar))
+        pg.wait_for_selector("text=Tonton sekarang", timeout=60000)
+        pg.unroute("**/api/tus/*")
+        assert seen["aborted"] == 1 and seen["patch"] >= 3, seen
+        pg.click("text=Tonton sekarang"); video_plays(pg)
+        print(f"OK 3  upload dilanjutkan otomatis setelah koneksi putus (PATCH={seen['patch']})")
+
+        # 4. MKV: dikonversi otomatis, pemutar muncul sendiri setelah selesai
+        pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(mkv))
+        pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang")
+        video_plays(pg, timeout=60000)
+        assert "film.mkv" in pg.locator("h1").inner_text()
+        print("OK 4  MKV dikonversi lalu diputar")
+
+        # 5. Antrean
+        pg.goto(BASE + "/queue"); pg.wait_for_selector(".chip")
+        assert "Selesai" in pg.locator(".chip").first.inner_text()
+        print("OK 5  halaman Antrean")
+
+        # 6. URL langsung (kriteria v0.1 #8)
+        pg.goto(BASE + "/stream"); pg.fill("#url", f"http://127.0.0.1:{FILE_PORT}/kecil.mp4"); pg.click("text=Periksa & putar")
+        video_plays(pg)
+        print("OK 6  streaming URL langsung")
+
+        # 7. transkripsi: buat, subtitle muncul di video, klik segmen = lompat, unduh SRT
+        pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
+        pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
+        pg.wait_for_selector("text=Buat transkrip")
+        assert pg.locator("track").count() == 0, "tanpa transkrip tidak boleh ada track"
+        pg.click("button:has-text('Buat transkrip')")
+        pg.wait_for_selector(".tp-list li", timeout=30000)
+        assert pg.locator(".tp-list li").count() == 5
+        assert "Segmen uji 1" in pg.locator(".tp-list li").first.inner_text()
+        n = cues_loaded(pg); assert n == 5, n
+        pg.locator(".tp-list li").nth(2).locator("button").click()                  # segmen ke-3 mulai di 6 dtk
+        pg.wait_for_function("Math.abs(document.querySelector('video').currentTime - 6) < 0.6")
+        pg.wait_for_selector(".tp-list li[data-active='true']")
+        pg.wait_for_timeout(500)
+        active = pg.evaluate("Array.from(document.querySelector('video').textTracks[0].activeCues).map(c => c.text.trim())")
+        assert active == ['Segmen uji 3'], f"hanya satu cue boleh aktif setelah lompat, dapat {active}"
+        srt = pg.evaluate("fetch(document.querySelector('a[download]').href).then(async r => [r.status, await r.text()])")
+        assert srt[0] == 200 and srt[1].startswith("1\n00:00:00,000 --> 00:00:03,000\nSegmen uji 1"), srt
+        pg.goto(BASE + "/subtitles"); pg.wait_for_selector("text=5 segmen")
+        print("OK 7  transkripsi: subtitle di video, lompat, SRT, halaman Subtitle")
+
+        # 8. saklar subtitle "tanpa subtitle" menyembunyikan track
+        pg.goto(BASE + "/settings"); pg.wait_for_selector(".lanes")
+        pg.click("label:has-text('Tanpa subtitle') input"); pg.wait_for_timeout(500)
+        pg.goto(BASE + "/library"); pg.click("text=panjang.mp4"); video_plays(pg)
+        assert pg.locator("track").count() == 0, "mode tanpa subtitle harus menyembunyikan track"
+        pg.goto(BASE + "/settings"); pg.wait_for_selector(".lanes"); pg.click("label:has-text('Asli + terjemahan') input"); pg.wait_for_timeout(400)
+        print("OK 8  mode subtitle mengatur tampilan di video")
+
+        assert not errors, errors
+        b.close()
+    stop(files); stop(srv); stop(eng)
+
+    # ===== FASE B: autentikasi =====
+    eng = start_engine("b")
+    srv = start_server("b", GENVORA_PASSWORD="kata-sandi-kuat")
+    with sync_playwright() as p:
+        b = p.chromium.launch(); pg = b.new_page()
+        pg.goto(BASE + "/"); pg.wait_for_selector("input[type=password]")
+        assert pg.locator(".rail").count() == 0, "aplikasi tidak boleh tampil sebelum login"
+        pg.fill("#pw", "salah-salah"); pg.click("button:has-text('Masuk')")
+        pg.wait_for_selector(".alert"); assert "salah" in pg.locator(".alert").inner_text().lower()
+        pg.fill("#pw", "kata-sandi-kuat"); pg.click("button:has-text('Masuk')")
+        pg.wait_for_selector(".rail"); pg.wait_for_selector(".lanes")
+        pg.reload(); pg.wait_for_selector(".rail")                       # sesi bertahan setelah reload
+        status = pg.evaluate("fetch('/api/media').then(r=>r.status)"); assert status == 200
+        # transkripsi + subtitle di bawah autentikasi (cookie harus ikut terkirim untuk /transcript.vtt dan SSE)
+        pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
+        pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
+        pg.click("button:has-text('Buat transkrip')"); pg.wait_for_selector(".tp-list li", timeout=30000)
+        assert cues_loaded(pg) == 5
+        pg.goto(BASE + "/"); pg.wait_for_selector(".rail")
+        pg.click("text=Keluar"); pg.wait_for_selector("input[type=password]")
+        status = pg.evaluate("fetch('/api/media').then(r=>r.status)"); assert status == 401
+        print("OK 9  login, sesi bertahan, transkripsi terautentikasi, logout")
+        b.close()
+    stop(srv); stop(eng)
+    print("E2E OK")
+finally:
+    for pr in procs:
+        pr.terminate()
+    shutil.rmtree(tmp, ignore_errors=True)

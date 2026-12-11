@@ -1,0 +1,78 @@
+import { Switch } from '../components/Switch';
+import { TrackLanes } from '../components/TrackLanes';
+import { useOptions } from '../hooks/useOptions';
+import { LANGUAGES, SUBTITLE_MODES } from '../lib/options';
+import type { SubtitleMode } from '../types';
+
+export function Settings() {
+  const { options, effective, update, reset, loaded } = useOptions();
+  const transOff = !options.translation_enabled;
+
+  return (
+    <>
+      <h1>Pengaturan</h1>
+      <p className="lead">Atur apa yang dilakukan pada video Anda. Semua pilihan tersimpan di server dan berlaku untuk pemutaran berikutnya.</p>
+
+      <TrackLanes />
+
+      <section className="block form-grid" aria-busy={!loaded}>
+        <div className="field">
+          <div>
+            <strong>Terjemahan</strong>
+            <p className="muted">Matikan bila Anda hanya ingin menonton dengan audio dan bahasa asli.</p>
+          </div>
+          <Switch label="Terjemahan" checked={options.translation_enabled} onChange={(v) => update({ translation_enabled: v })} />
+        </div>
+
+        <div className="field">
+          <div>
+            <strong>Dubbing AI</strong>
+            <p className="muted">{transOff ? 'Tidak tersedia selama terjemahan mati.' : 'Suara dubbing menggantikan audio asli saat diputar.'}</p>
+          </div>
+          <Switch label="Dubbing AI" disabled={transOff} checked={options.dubbing_enabled && !transOff} onChange={(v) => update({ dubbing_enabled: v })} />
+        </div>
+
+        <div className="field">
+          <label htmlFor="lang">
+            <strong>Bahasa tujuan</strong>
+          </label>
+          <select id="lang" disabled={transOff} value={options.target_language} onChange={(e) => update({ target_language: e.target.value })}>
+            {LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <fieldset className="field field-radio">
+          <legend>
+            <strong>Subtitle</strong>
+          </legend>
+          {SUBTITLE_MODES.map((m) => {
+            const blocked = transOff && (m.value === 'translated' || m.value === 'both');
+            return (
+              <label key={m.value} data-disabled={blocked}>
+                <input
+                  type="radio"
+                  name="subtitle"
+                  value={m.value}
+                  disabled={blocked}
+                  checked={effective.subtitle_mode === m.value}
+                  onChange={() => update({ subtitle_mode: m.value as SubtitleMode })}
+                />
+                {m.label}
+              </label>
+            );
+          })}
+        </fieldset>
+
+        <div>
+          <button className="btn" onClick={() => void reset()}>
+            Kembalikan ke bawaan
+          </button>
+        </div>
+      </section>
+    </>
+  );
+}

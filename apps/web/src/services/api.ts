@@ -1,0 +1,66 @@
+import type { AuthState, Health, Job, MediaRecord, ProcessingOptions, ResolvedSource, SettingsResponse, SourceCheck, Transcript } from '../types';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const UNAUTHORIZED_EVENT = 'gv:unauthorized';
+const PUBLIC_PATHS = ['/auth/login', '/auth/me', '/auth/logout', '/health'];
+
+export function notifyUnauthorized(): void {
+  window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, { credentials: 'same-origin', ...init });
+  } catch {
+    throw new ApiError('Backend tidak dapat dihubungi. Pastikan genvora-core sedang berjalan.', 0);
+  }
+  if (!res.ok) {
+    if (res.status === 401 && !PUBLIC_PATHS.includes(path)) notifyUnauthorized();
+    let msg = `Permintaan gagal (${res.status})`;
+    try {
+      msg = (await res.json())?.error?.message ?? msg;
+    } catch {
+      /* body bukan JSON */
+    }
+    throw new ApiError(msg, res.status);
+  }
+  return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+}
+
+const json = (method: string, body?: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+const enc = encodeURIComponent;
+
+export const api = {
+  health: () => request<Health>('/health'),
+  me: () => request<AuthState>('/auth/me'),
+  login: (password: string) => request<AuthState>('/auth/login', json('POST', { password })),
+  logout: () => request<void>('/auth/logout', json('POST')),
+  getSettings: () => request<SettingsResponse>('/settings'),
+  putSettings: (o: ProcessingOptions) => request<SettingsResponse>('/settings', json('PUT', o)),
+  validateSource: (url: string) => request<SourceCheck>('/sources/validate', json('POST', { url })),
+  resolveSource: (url: string) => request<ResolvedSource>('/sources/resolve', json('POST', { url })),
+  listMedia: () => request<{ items: MediaRecord[] }>('/media').then((r) => r.items),
+  getMedia: (id: string) => request<MediaRecord>(`/media/${enc(id)}`),
+  deleteMedia: (id: string) => request<void>(`/media/${enc(id)}`, { method: 'DELETE' }),
+  prepareMedia: (id: string) => request<Job>(`/media/${enc(id)}/prepare`, json('POST')),
+  transcribe: (id: string, language: string | null) => request<Job>(`/media/${enc(id)}/transcribe`, json('POST', { language })),
+  getTranscript: (id: string) => request<Transcript>(`/media/${enc(id)}/transcript`),
+  deleteTranscript: (id: string) => request<void>(`/media/${enc(id)}/transcript`, { method: 'DELETE' }),
+  transcriptUrl: (id: string, ext: 'vtt' | 'srt') => `/api/media/${enc(id)}/transcript.${ext}`,
+  listJobs: () => request<{ items: Job[] }>('/jobs').then((r) => r.items),
+  cancelJob: (id: string) => request<Job>(`/jobs/${enc(id)}/cancel`, json('POST')),
+  retryJob: (id: string) => request<Job>(`/jobs/${enc(id)}/retry`, json('POST')),
+  streamUrl: (id: string) => `/api/media/${enc(id)}/stream`,
+};

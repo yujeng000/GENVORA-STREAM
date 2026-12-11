@@ -1,0 +1,210 @@
+//! Upload resumable memakai protokol tus 1.0.0 (ekstensi: creation, termination).
+//! Spesifikasi: https://tus.io/protocols/resumable-upload
+//!
+//! Alur: POST (buat) -> PATCH berulang (kirim potongan, bisa dilanjutkan setelah putus) ->
+//! saat byte terakhir diterima file divalidasi dan jadi media (id ada di header `X-Genvora-Media-Id`).
+use crate::{error::ApiError, upload, SharedState};
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
+use tokio::{fs::OpenOptions, io::AsyncWriteExt};
+use tokio_stream::StreamExt;
+use uuid::Uuid;
+
+const TUS_VERSION: &str = "1.0.0";
+const OFFSET_CT: &str = "application/offset+octet-stream";
+const H_OFFSET: HeaderName = HeaderName::from_static("upload-offset");
+const H_LENGTH: HeaderName = HeaderName::from_static("upload-length");
+const H_METADATA: HeaderName = HeaderName::from_static("upload-metadata");
+const H_RESUMABLE: HeaderName = HeaderName::from_static("tus-resumable");
+const H_MEDIA: HeaderName = HeaderName::from_static("x-genvora-media-id");
+
+#[derive(Serialize, Deserialize)]
+struct TusInfo {
+    length: u64,
+    display_name: String,
+    media_id: Option<Uuid>,
+}
+
+fn hv(v: impl ToString) -> HeaderValue {
+    HeaderValue::from_str(&v.to_string()).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+fn base(status: StatusCode) -> Response {
+    let mut r = status.into_response();
+    r.headers_mut().insert(H_RESUMABLE, HeaderValue::from_static(TUS_VERSION));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+fn check_version(h: &HeaderMap) -> Result<(), ApiError> {
+    match h.get(&H_RESUMABLE).and_then(|v| v.to_str().ok()) {
+        Some(TUS_VERSION) => Ok(()),
+        _ => Err(ApiError::Precondition(format!("Header Tus-Resumable: {TUS_VERSION} wajib ada"))),
+    }
+}
+
+fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
+    raw.parse().map_err(|_| ApiError::NotFound)
+}
+
+fn header_u64(h: &HeaderMap, name: &HeaderName) -> Option<u64> {
+    h.get(name)?.to_str().ok()?.trim().parse().ok()
+}
+
+/// "filename dmlkZW8ubXA0,type dmlkZW8vbXA0" -> nilai `filename`.
+pub fn metadata_filename(raw: &str) -> Option<String> {
+    raw.split(',').filter_map(|kv| kv.trim().split_once(' ')).find(|(k, _)| *k == "filename").and_then(|(_, v)| {
+        let bytes = STANDARD.decode(v.trim()).ok()?;
+        String::from_utf8(bytes).ok()
+    })
+}
+
+async fn load_info(st: &SharedState, id: Uuid) -> Result<TusInfo, ApiError> {
+    let raw = tokio::fs::read(st.storage.tus_info(id)).await.map_err(|_| ApiError::NotFound)?;
+    serde_json::from_slice(&raw).map_err(|_| ApiError::NotFound)
+}
+
+async fn current_offset(st: &SharedState, id: Uuid) -> u64 {
+    tokio::fs::metadata(st.storage.tus_part(id)).await.map(|m| m.len()).unwrap_or(0)
+}
+
+pub async fn options(State(st): State<SharedState>) -> Response {
+    let mut r = base(StatusCode::NO_CONTENT);
+    r.headers_mut().insert(HeaderName::from_static("tus-version"), HeaderValue::from_static(TUS_VERSION));
+    r.headers_mut().insert(HeaderName::from_static("tus-extension"), HeaderValue::from_static("creation,termination"));
+    r.headers_mut().insert(HeaderName::from_static("tus-max-size"), hv(st.config.max_upload_bytes));
+    r
+}
+
+pub async fn create(State(st): State<SharedState>, headers: HeaderMap) -> Result<Response, ApiError> {
+    check_version(&headers)?;
+    let length = header_u64(&headers, &H_LENGTH).ok_or_else(|| ApiError::BadRequest("Upload-Length wajib ada".into()))?;
+    if length == 0 {
+        return Err(ApiError::BadRequest("File kosong".into()));
+    }
+    if length > st.config.max_upload_bytes {
+        return Err(ApiError::TooLarge(st.config.max_upload_bytes));
+    }
+    let name = headers.get(&H_METADATA).and_then(|v| v.to_str().ok()).and_then(metadata_filename).unwrap_or_else(|| "video".into());
+    let id = Uuid::new_v4();
+    let info = TusInfo { length, display_name: upload::sanitize_display_name(&name), media_id: None };
+    tokio::fs::write(st.storage.tus_part(id), b"").await?;
+    tokio::fs::write(st.storage.tus_info(id), serde_json::to_vec(&info).map_err(std::io::Error::other)?).await?;
+
+    let mut r = base(StatusCode::CREATED);
+    r.headers_mut().insert(header::LOCATION, hv(format!("/api/tus/{id}")));
+    r.headers_mut().insert(H_OFFSET, hv(0));
+    Ok(r)
+}
+
+pub async fn head(State(st): State<SharedState>, Path(id): Path<String>, headers: HeaderMap) -> Result<Response, ApiError> {
+    check_version(&headers)?;
+    let id = parse_id(&id)?;
+    let info = load_info(&st, id).await?;
+    let mut r = base(StatusCode::OK);
+    r.headers_mut().insert(H_LENGTH, hv(info.length));
+    if let Some(m) = info.media_id {
+        r.headers_mut().insert(H_OFFSET, hv(info.length));
+        r.headers_mut().insert(H_MEDIA, hv(m));
+    } else {
+        r.headers_mut().insert(H_OFFSET, hv(current_offset(&st, id).await));
+    }
+    Ok(r)
+}
+
+/// Melepas kunci upload apa pun hasil akhirnya.
+struct BusyGuard<'a>(&'a SharedState, Uuid);
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.tus_busy.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.1);
+    }
+}
+
+pub async fn patch(State(st): State<SharedState>, Path(id): Path<String>, headers: HeaderMap, body: Body) -> Result<Response, ApiError> {
+    check_version(&headers)?;
+    let id = parse_id(&id)?;
+    if headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) != Some(OFFSET_CT) {
+        return Err(ApiError::Unsupported(format!("Content-Type harus {OFFSET_CT}")));
+    }
+    let mut info = load_info(&st, id).await?;
+    if info.media_id.is_some() {
+        return Err(ApiError::Conflict("Upload ini sudah selesai".into()));
+    }
+    if !st.tus_busy.lock().unwrap_or_else(|p| p.into_inner()).insert(id) {
+        return Err(ApiError::Conflict("Upload sedang diproses oleh permintaan lain".into()));
+    }
+    let _guard = BusyGuard(&st, id);
+
+    let part = st.storage.tus_part(id);
+    let start = current_offset(&st, id).await;
+    if header_u64(&headers, &H_OFFSET) != Some(start) {
+        return Err(ApiError::Conflict(format!("Upload-Offset tidak cocok; offset server {start}")));
+    }
+
+    let mut file = OpenOptions::new().append(true).open(&part).await?;
+    let mut written: u64 = 0;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else { break }; // klien terputus: simpan yang sudah masuk
+        if start + written + chunk.len() as u64 > info.length {
+            file.flush().await?;
+            drop(file);
+            let f = OpenOptions::new().write(true).open(&part).await?;
+            f.set_len(start).await?; // buang potongan yang melebihi Upload-Length
+            return Err(ApiError::TooLarge(st.config.max_upload_bytes));
+        }
+        file.write_all(&chunk).await?;
+        written += chunk.len() as u64;
+    }
+    file.flush().await?;
+    drop(file);
+    let offset = start + written;
+
+    let mut r = base(StatusCode::NO_CONTENT);
+    if offset == info.length {
+        let media_id = Uuid::new_v4();
+        let rec = upload::finalize_upload(&st, &part, offset, info.display_name.clone(), media_id).await;
+        match rec {
+            Ok(rec) => {
+                info.media_id = Some(rec.id);
+                tokio::fs::write(st.storage.tus_info(id), serde_json::to_vec(&info).map_err(std::io::Error::other)?).await?;
+                r.headers_mut().insert(H_MEDIA, hv(rec.id));
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(st.storage.tus_info(id)).await;
+                return Err(e);
+            }
+        }
+    }
+    r.headers_mut().insert(H_OFFSET, hv(offset));
+    Ok(r)
+}
+
+pub async fn terminate(State(st): State<SharedState>, Path(id): Path<String>, headers: HeaderMap) -> Result<Response, ApiError> {
+    check_version(&headers)?;
+    let id = parse_id(&id)?;
+    load_info(&st, id).await?;
+    let _ = tokio::fs::remove_file(st.storage.tus_part(id)).await;
+    let _ = tokio::fs::remove_file(st.storage.tus_info(id)).await;
+    Ok(base(StatusCode::NO_CONTENT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_upload_metadata() {
+        let name = STANDARD.encode("film saya.mkv");
+        let raw = format!("type dmlkZW8vbWt2,filename {name}");
+        assert_eq!(metadata_filename(&raw).as_deref(), Some("film saya.mkv"));
+        assert_eq!(metadata_filename("type abc"), None);
+        assert_eq!(metadata_filename("filename !!!"), None);
+    }
+}

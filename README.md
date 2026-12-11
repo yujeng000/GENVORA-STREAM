@@ -1,0 +1,354 @@
+# GenVora-Stream
+## Panduan Proyek (revisi 3)
+
+**Konsep:** AI Video Streaming, Translation & Dubbing Platform
+**Target aplikasi:** Web-only
+**Status repository:** Private selama pengembangan
+**Lisensi:** Belum ditentukan; keputusan diambil menjelang rilis publik. Jangan menambahkan berkas LICENSE dulu.
+**Versi saat ini:** v0.3 (Speech Recognition) sudah berjalan. Lihat bagian [Status](#status-v03), terutama catatan bahwa mesin Whisper asli belum diuji otomatis.
+
+Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
+
+---
+
+## Mulai Cepat
+
+Prasyarat: Rust 1.75+, Node.js 20+, FFmpeg (butuh `ffprobe` di PATH), dan Python 3.9+ bila ingin transkripsi.
+
+```bash
+cp .env.example .env            # opsional, semua nilai punya default aman
+./scripts/dev.sh                # backend :8080 + web :5173, buka http://localhost:5173
+./scripts/test.sh               # test Rust + web;  E2E=1 ./scripts/test.sh  menambah test browser
+```
+
+Transkripsi membutuhkan mesin lokal yang dijalankan terpisah:
+
+```bash
+./scripts/engine.sh          # terminal ke-2: mesin asli (pertama kali memasang faster-whisper dan mengunduh model ~460 MB)
+FAKE=1 ./scripts/engine.sh   # atau mesin palsu untuk mencoba alurnya tanpa model
+```
+
+Backend membaca environment variable (bukan berkas `.env` otomatis): `set -a; source .env; set +a` sebelum `cargo run`, atau ekspor langsung. Contoh dengan kata sandi:
+
+```bash
+GENVORA_PASSWORD='kata-sandi-anda' ./scripts/dev.sh
+```
+
+Mode satu proses (backend menyajikan UI hasil build):
+
+```bash
+(cd apps/web && npm install && npm run build)
+GENVORA_WEB_DIR=apps/web/dist cargo run --release -p genvora-core   # http://127.0.0.1:8080
+```
+
+Catatan: `Cargo.lock` sudah di-pin agar dapat dibangun dengan Rust 1.75. Dengan toolchain lebih baru Anda boleh menjalankan `cargo update`.
+
+---
+
+## 1. Tujuan Proyek
+
+Platform web modular untuk memutar video dari sumber online maupun file lokal, lalu memproses audio agar pengguna dapat:
+
+- Menghasilkan transkrip percakapan dengan timestamp.
+- Menerjemahkan percakapan ke bahasa pilihan, terutama Bahasa Indonesia.
+- Menampilkan subtitle asli dan terjemahan bersamaan.
+- Menghasilkan audio dubbing AI dan menyinkronkannya dengan video.
+- **Mematikan terjemahan dan/atau dubbing kapan saja** (lihat bagian 5).
+- Menyimpan riwayat dan mengekspor subtitle atau hasil pemrosesan.
+
+Proyek ini berdiri sendiri dan tidak digabung dengan GenVora-AI.
+
+## 2. Prinsip Utama
+
+1. UI Web, backend, engine AI, dan provider dipisahkan secara modular.
+2. Modul berkomunikasi melalui kontrak/API yang jelas (`shared/contracts/openapi.yaml`).
+3. Provider dapat diganti tanpa menulis ulang aplikasi.
+4. API key hanya disimpan dan dipakai di sisi server.
+5. Video lokal dan online masuk ke pipeline pemrosesan yang sama.
+6. File asli tidak pernah ditimpa oleh proses AI.
+7. Pekerjaan berat berjalan sebagai background job dengan status/progres.
+8. Mulai sebagai **modular monolith**; pisahkan service hanya bila ada kebutuhan nyata.
+9. Tidak mengasumsikan semua URL atau TeraBox dapat diekstrak.
+10. Tidak melewati DRM, autentikasi, atau pembatasan akses sumber video.
+11. **Terjemahan dan dubbing selalu opsional**: pengguna memutuskan, bukan pipeline.
+
+## 3. Sumber Video
+
+### A. Online Video
+Direncanakan: URL video langsung (MP4/WebM), HLS (.m3u8), yt-dlp untuk situs yang memang didukung, dan adapter TeraBox.
+
+> ⚠️ **Risiko:** adapter TeraBox bergantung pada akses yang sah dan metode yang stabil. Perlakukan sebagai eksperimen di v0.2, bukan jaminan. Dukungan yt-dlp juga bergantung pada situs, perubahan teknis, izin akses, dan ketentuan layanan.
+
+Yang berjalan di v0.2:
+- **URL langsung dan HLS**: diputar langsung oleh browser. Server memvalidasi URL (anti-SSRF) tetapi tidak mengunduh apa pun.
+- **yt-dlp (opt-in)**: dengan `GENVORA_YTDLP_ENABLED=1`, tautan halaman web dicoba diekstrak menjadi satu URL yang bisa diputar browser (MP4/WebM dengan audio+video, atau HLS). Tidak ada unduhan, dan sumber yang butuh login/DRM atau yang video dan audionya terpisah akan ditolak dengan pesan jelas. Lihat risiko di bagian 10.
+- **TeraBox**: **tidak diimplementasikan**, karena belum ada metode akses yang sah dan stabil (lihat `providers/terabox/README.md`).
+- Proxy HLS: belum dibuat; tidak dibutuhkan selama server sumber mengizinkan CORS.
+
+### B. Local Video Upload
+Pengguna memilih/menyeret file video lewat browser.
+
+- Format: MP4, MKV, MOV, WebM (divalidasi dari **isi file** dengan FFprobe, bukan ekstensi).
+- Batas ukuran dapat dikonfigurasi (`GENVORA_MAX_UPLOAD_MB`).
+- Progres upload; file disimpan streaming ke disk, tidak dimuat penuh ke RAM.
+- Nama file internal selalu aman (`original.<ext>` dalam folder UUID).
+- Pengguna dapat menghapus file dan seluruh turunannya.
+- **Upload resumable** memakai protokol **tus 1.0.0** (`/api/tus`): koneksi putus dilanjutkan otomatis, dan memilih file yang sama lagi (bahkan setelah halaman dimuat ulang) melanjutkan dari offset server. Endpoint multipart `/api/uploads` tetap ada untuk file kecil dan curl.
+
+**Kompatibilitas browser.** Browser tidak memutar semua container/codec. v0.1 menandai tiap file `browser_playable` (H.264/VP9/AV1 di MP4/WebM dengan audio AAC/MP3/Opus/Vorbis). MKV, HEVC, atau audio AC3 ditandai "butuh konversi", lalu **otomatis dikonversi di latar belakang** (v0.2) menjadi `playback.mp4`:
+- H.264 8-bit + AAC/MP3 → **remux** (`-c copy`, cepat, tanpa kehilangan kualitas).
+- Selain itu → encode H.264 + AAC (lebih lambat, memakai CPU).
+- Hasil diverifikasi ulang dengan FFprobe sebelum dipakai. **File asli tidak pernah diubah**; salinan konversi menambah pemakaian disk.
+- Dapat dimatikan dengan `GENVORA_AUTO_PREPARE=0` dan dipicu manual dari UI.
+
+## 4. Alur Sistem End-to-End
+
+1. Pengguna membuka Web UI dan memilih Online Streaming atau Local Upload.
+2. Source Manager mengenali dan memvalidasi sumber.
+3. Sumber online: adapter mengambil metadata dan jalur media yang sah. File lokal: Upload Manager menyimpan file asli lalu memeriksanya dengan FFprobe.
+4. Streaming/Media Engine menyiapkan pemutaran dan jalur audio.
+5. **Transkripsi (v0.3, sudah berjalan):** atas permintaan pengguna (atau otomatis bila `GENVORA_AUTO_TRANSCRIBE=1`), FFmpeg mengekstrak audio 16 kHz mono, mesin ASR lokal menghasilkan segmen dengan timestamp, dan hasilnya disimpan sebagai transkrip (tampil sebagai subtitle di pemutar, bisa diunduh SRT/VTT). **Jika terjemahan aktif (v0.4):** Translation Engine menerjemahkan tiap segmen dan Subtitle Engine menyusun subtitle asli + terjemahan.
+6. **Jika dubbing aktif (dan terjemahan aktif):** TTS Engine membuat audio terjemahan, Audio Sync Engine menyesuaikan timing.
+7. Player menyajikan video sesuai mode yang berlaku (bagian 5).
+8. Pengguna dapat mengekspor subtitle, dan hasil video bila fitur ekspor sudah tersedia.
+
+Bila terjemahan dan dubbing keduanya mati, tahap 5–6 dilewati sepenuhnya: tidak ada job AI dan tidak ada biaya provider.
+
+Terjemahan dan dubbing ditargetkan near-real-time berbasis segmen dan buffer, bukan tanpa jeda.
+
+## 5. Mode Pemutaran dan Saklar Terjemahan/Dubbing
+
+| Mode | Isi | Kapan berlaku |
+|---|---|---|
+| **Original** | Video dan audio asli | Terjemahan mati, atau subtitle terjemahan tidak dipilih dan dubbing mati |
+| **Subtitled** | Audio asli + subtitle (asli/terjemahan/keduanya) | Terjemahan aktif, dubbing mati, subtitle terjemahan dipilih |
+| **Dubbed** | Audio dubbing + subtitle pilihan | Terjemahan **dan** dubbing aktif |
+
+Ekspor SRT/VTT dan ekspor video hasil proses adalah **fitur**, bukan mode pemutaran.
+
+### Aturan saklar (sudah diimplementasikan di v0.1)
+
+- **Terjemahan** dan **Dubbing** masing-masing punya saklar di Pengaturan dan di panel "jalur" di bawah pemutar.
+- Dubbing membutuhkan terjemahan. Selama terjemahan mati, dubbing efektif ikut mati dan saklarnya terkunci.
+- **Preferensi tidak dihapus:** bila terjemahan dinyalakan lagi, pilihan dubbing sebelumnya kembali.
+- Subtitle "terjemahan" dan "asli + terjemahan" tidak tersedia saat terjemahan mati (efektifnya jatuh ke "asli saja").
+- Pengaturan disimpan di server (`storage/settings.json`) dan dinormalisasi oleh backend; UI hanya mencerminkan aturan yang sama (diuji di kedua sisi).
+- API: `GET/PUT /api/settings` mengembalikan `options` (preferensi) dan `effective` (nilai yang dipakai pipeline, termasuk `playback_mode`).
+- Roadmap: override per video (v0.4), dan job AI hanya dibuat untuk tahap yang efektif aktif.
+
+> v0.2 belum memiliki mesin terjemahan/dubbing. Saklar dan kontraknya sudah final sehingga v0.4/v0.5 tinggal mengikuti.
+
+## 6. Rancangan UI Web
+
+Halaman v0.1: **Beranda**, **Streaming online**, **Unggah video**, **Pustaka** (riwayat), **Pemutar** (`/watch/:id`), **Pengaturan**.
+Halaman **Subtitle** (v0.3) mendaftar semua video dengan status transkripnya; di halaman **Pemutar** ada panel transkrip (klik segmen untuk melompat, subtitle tampil di video sesuai mode di Pengaturan). Menyusul: **Terjemahan** (v0.4), **Dubbing** (v0.5), **Provider** (v0.6).
+
+Elemen utama UI adalah panel jalur (audio asli / terjemahan / dubbing) bergaya mixer, tempat tiap jalur bisa dimatikan. UI responsif untuk desktop dan browser HP; tidak ada aplikasi Android native pada ruang lingkup awal.
+
+## 7. Arsitektur Modul
+
+### Web UI
+React + TypeScript + Vite. Player: HTML5 Video + HLS.js (dimuat malas). Status job lewat Server-Sent Events (`/api/events`, lihat DECISIONS #14).
+
+### Core Backend
+Rust + Axum, **satu crate** `core/` (modular monolith). Modul sebagai file/modul Rust, bukan service terpisah:
+
+| Modul | Tanggung jawab | Status |
+|---|---|---|
+| `api` | Rute HTTP untuk UI (bukan "gateway" terpisah) | ✅ v0.1 |
+| `url_guard` (Source Manager) | Validasi URL, anti-SSRF | ✅ v0.1 (adapter v0.2) |
+| `upload` | Upload multipart streaming, validasi isi file, simpan | ✅ v0.1 |
+| `media` | FFprobe, aturan kompatibilitas browser | ✅ v0.1 |
+| streaming (di `api`) | Stream file dengan HTTP Range | ✅ v0.1 (HLS/proxy v0.2) |
+| `storage` (Storage + History Manager) | File, metadata, riwayat | ✅ v0.1 |
+| `options` | Saklar terjemahan/dubbing | ✅ v0.1 |
+| `jobs` + `worker` + `transcode` (Job Manager) | Antrean persisten (SQLite), progres, batal/ulang, event SSE, konversi FFmpeg | ✅ v0.2 |
+| `auth` | Kata sandi tunggal, sesi cookie, rate limit login | ✅ v0.2 |
+| `tus` | Upload resumable (creation, termination) | ✅ v0.2 |
+| `sources` | Adapter yt-dlp (opt-in) | ✅ v0.2 |
+| `db` | SQLite + migrasi berversi | ✅ v0.2 |
+| Provider Manager | Pilihan provider, health check, fallback | v0.4 |
+
+### AI dan Media Engines (Python)
+Berjalan sebagai **worker HTTP lokal** (hanya loopback) yang dipanggil Job Manager. Yang sudah ada: **`engines/whisper`** (v0.3), worker stdlib Python yang membungkus faster-whisper dengan protokol NDJSON (progres, hasil, pembatalan dengan menutup koneksi); lihat `engines/whisper/README.md`. Translation, TTS, Dubbing, dan Audio Sync menyusul (v0.4–v0.5). Audio sementara diekstrak oleh FFmpeg di sisi Rust ke `storage/audio/<id>/` lalu **dihapus setelah job selesai** (hemat disk).
+
+### Providers
+Adapter terpisah: video, TeraBox, translation, TTS.
+
+### Shared Contracts
+`shared/contracts/openapi.yaml` adalah sumber kebenaran. Tipe TypeScript dan model Pydantic di-generate darinya mulai v0.2 (v0.1: `apps/web/src/types.ts` ditulis tangan dan mencerminkan kontrak).
+
+## 8. Teknologi
+
+| Bagian | Teknologi |
+|---|---|
+| Web UI | React, TypeScript, Vite, React Router |
+| Player | HTML5 Video, HLS.js |
+| Core backend | Rust, Axum, Tokio |
+| AI integration | Python (worker HTTP lokal) |
+| Speech recognition | faster-whisper (whisper.cpp tetap alternatif yang dievaluasi) |
+| Media processing | FFmpeg, FFprobe |
+| Extraction | yt-dlp dan adapter khusus |
+| Penyimpanan | Filesystem + sidecar `meta.json` (media); SQLite (job, sesi) |
+| Database | SQLite (rusqlite, migrasi di `database/migrations/`); PostgreSQL bila dibutuhkan |
+| Upload resumable | tus 1.0.0 (implementasi sendiri) |
+| Realtime status | Server-Sent Events |
+| Kontrak | OpenAPI 3.1 + openapi-typescript (codegen) |
+| Test | cargo test, Vitest, unittest (Python), Playwright (E2E) |
+
+Jangan menambah Redis atau microservices sebelum dibutuhkan.
+
+## 9. Struktur Repository
+
+```text
+GenVora-Stream/
+├── apps/web/src/
+│   ├── components/      # Switch, TrackLanes, Player, MediaFacts, PrepareStatus
+│   ├── hooks/           # useOptions (saklar), useAuth, useJobs (SSE)
+│   ├── lib/             # format, aturan opsi, logika job (+ test)
+│   ├── pages/           # Dashboard, Streaming, Upload, Library, Watch, Queue, Login, Settings, ComingSoon
+│   ├── services/        # klien API, klien tus (resume otomatis)
+│   ├── api-types.gen.ts # DI-GENERATE dari OpenAPI (npm run gen:api)
+│   └── styles/
+├── core/                # satu crate Rust (modular monolith)
+│   ├── src/             # api, auth, config, db, engine (klien mesin), error, jobs, media, options,
+│   │                    # sources, storage, transcode, transcribe, transcript (SRT/VTT), tus, upload,
+│   │                    # url_guard, worker
+│   └── tests/           # integration test HTTP (api, auth, jobs, tus, sources, transcribe)
+├── engines/
+│   ├── whisper/         # ✅ worker transkripsi: server.py, transcriber.py, tests/
+│   └── translation, subtitle, tts, dubbing, audio-sync, media  (placeholder)
+├── providers/           # video, terabox, translation, tts (placeholder)
+├── shared/              # contracts (OpenAPI), types, utilities
+├── database/migrations/ # SQL berversi, ditanam ke binary saat kompilasi
+├── models/              # model AI lokal, di-ignore Git
+├── storage/             # data runtime, di-ignore Git (dibuat otomatis)
+│   └── uploads/ cache/ subtitles/ audio/ exports/ temp/ tus/  + settings.json, genvora.db
+├── tests/               # end-to-end/smoke.py (Playwright)
+├── scripts/             # dev.sh, engine.sh, test.sh
+├── docs/                # DECISIONS.md, V0.3_NEXT_STEPS.md
+├── .env.example         # di root, bukan di env/
+├── Cargo.toml / Cargo.lock
+└── README.md
+```
+
+`storage/`, `models/`, `.env`, dan `target/` tidak ikut Git (folder dipertahankan lewat `.gitkeep`; subfolder runtime dibuat saat backend start).
+
+## 10. Keamanan dan Privasi
+
+Sudah diterapkan di v0.1:
+- **Autentikasi (v0.2)**: set `GENVORA_PASSWORD` (min. 8 karakter). Semua `/api/*` kecuali `health` dan `auth/*` butuh sesi. Cookie `gv_session` HttpOnly + SameSite=Strict (tambahkan `GENVORA_COOKIE_SECURE=1` di belakang HTTPS); token acak, hanya hash-nya yang disimpan; logout mencabut sesi di server; perbandingan kata sandi waktu-konstan; login dibatasi 8 kegagalan per 10 menit.
+- Backend **menolak bind non-loopback** kecuali `GENVORA_ALLOW_REMOTE=1` **dan** `GENVORA_PASSWORD` diisi. Pasang HTTPS (reverse proxy) sebelum membuka ke jaringan.
+- Validasi URL anti-SSRF: skema http/https saja, tanpa `user:pass@`, blokir loopback, private, link-local/metadata cloud (169.254.x), CGNAT, IPv6 lokal, dan nama `.local`/`.internal`; hasil DNS ikut diperiksa.
+- Upload: batas ukuran (413), validasi isi file via FFprobe dengan `-protocol_whitelist file`, ekstensi internal ditentukan dari hasil probe, nama tampilan disanitasi, folder berbasis UUID (id yang bukan UUID ditolak).
+- Stream memakai `X-Content-Type-Options: nosniff`; error internal tidak membocorkan detail ke klien.
+- File temp upload yang terputus dibersihkan saat start.
+
+Keterbatasan yang perlu Anda ketahui:
+- Rate limit login bersifat **global**, bukan per klien: pihak luar bisa sengaja memicu blokir 10 menit. Dapat diperbaiki bila ada reverse proxy tepercaya untuk membaca IP klien.
+- **yt-dlp mengikuti redirect sendiri**; hanya URL awal yang divalidasi anti-SSRF. Karena itu fitur ini opt-in. Pin IP hasil resolve belum ada.
+- Mode `GENVORA_ALLOW_PRIVATE_URLS=1` mematikan perlindungan SSRF; hanya untuk pengembangan/test.
+- Satu pengguna saja: tidak ada akun atau peran; semua yang login melihat semua media.
+- Perlindungan CSRF mengandalkan SameSite=Strict (tanpa token CSRF terpisah).
+
+Aturan berlanjut:
+- Repository GitHub private selama pengembangan; API key dan token hanya di server, tidak pernah ke frontend.
+- Batasi durasi dan jumlah pekerjaan (saat Job Manager ada).
+- Saat server benar-benar mengambil URL (belum ada): pin IP hasil resolve ke koneksi (anti DNS rebinding) dan batasi redirect.
+- Jangan memproses konten yang tidak Anda berhak akses; jangan melewati DRM atau autentikasi.
+- Pengguna dapat menghapus file sumber dan hasil.
+
+## 11. Pengelolaan Provider
+
+Provider Manager menyediakan: konfigurasi dan prioritas, health check, timeout dan retry terbatas, fallback, pencatatan error tanpa membocorkan API key, dan indikasi biaya/kuota bila tersedia. Fallback tidak berarti semua provider gratis; API eksternal punya biaya, batas, dan ketentuan sendiri.
+
+Audio Sync Engine harus menangani dubbing Indonesia yang umumnya lebih panjang dari ucapan asli: batas time-stretch (mis. maksimal ±25%), dan **fallback ke subtitle saja** untuk segmen yang tidak muat, bukan memotong atau menabrak segmen berikutnya.
+
+## 12. Roadmap
+
+### v0.1: Foundation ✅
+Repo, struktur modular, UI, backend, kontrak API, player URL langsung/HLS, upload lokal dengan progres, metadata FFprobe, riwayat dasar, saklar terjemahan/dubbing, test dasar.
+
+### v0.2: Sumber Video dan Pondasi Job ✅
+Job Manager + SQLite + status real-time (SSE), autentikasi kata sandi, remux/transcode FFmpeg otomatis, upload resumable (tus), codegen tipe TypeScript dari OpenAPI (dengan test penjaga kontrak), yt-dlp opt-in, dan test URL langsung.
+
+Tidak dikerjakan (disengaja): adapter TeraBox (tidak ada akses sah yang stabil) dan proxy HLS (belum dibutuhkan). Lihat `docs/V0.2_NEXT_STEPS.md`.
+
+### v0.3: Speech Recognition ✅
+Worker Python faster-whisper (HTTP lokal), job `transcribe` (ekstraksi audio, ASR, simpan), parameter job di SQLite (migrasi 0002, dipakai ulang saat retry), transkrip dengan timestamp, subtitle WebVTT di pemutar, ekspor SRT/VTT, panel transkrip (klik untuk lompat), halaman Subtitle, transkripsi otomatis opsional yang menghormati pengaturan subtitle, dan status mesin di `/api/health`.
+
+Belum: mengedit teks transkrip, diarisasi pembicara, subtitle per-kata, dan **uji otomatis dengan model Whisper sungguhan** (lihat Status). Lihat `docs/V0.3_NEXT_STEPS.md`.
+
+### v0.4: Translation
+Translation provider interface, terjemahan per segmen, subtitle ganda, pengaturan bahasa, **override saklar per video**.
+
+### v0.5: Dubbing
+TTS provider interface, audio terjemahan, sinkronisasi (dengan batas time-stretch dan fallback), pilihan original/dubbed.
+
+### v0.6: Reliability
+Provider fallback, queue dan retry, history lanjutan, cache, logging dan monitoring.
+
+### v0.7–v1.0: Stabilization
+Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, keputusan lisensi (termasuk lisensi FFmpeg, model Whisper, dan model TTS) serta kemungkinan rilis publik.
+
+## 13. Kriteria Selesai
+
+### v0.1 (selesai)
+
+| # | Kriteria | Bukti |
+|---|---|---|
+| 1 | Web UI dapat dibuka | build produksi dan `smoke.py` |
+| 2 | Backend berjalan lokal | `cargo run -p genvora-core` |
+| 3 | UI berkomunikasi dengan backend | proxy Vite `/api`, test E2E |
+| 4 | Unggah satu video yang didukung | `upload_probe_stream_range_delete_and_original_untouched` |
+| 5 | Progres upload terlihat | halaman Unggah (XHR progress) |
+| 6 | Metadata terbaca | durasi, resolusi, codec, ukuran |
+| 7 | Video lokal dapat diputar | `smoke.py` (video `readyState` ≥ 1, tanpa error) |
+| 8 | URL media langsung dapat diputar | `smoke.py` memutar URL lokal (dengan `GENVORA_ALLOW_PRIVATE_URLS=1`) |
+| 9 | File asli tidak berubah | test membandingkan byte file tersimpan dengan yang diunggah |
+| 10 | Test dasar lulus | lihat v0.2 |
+
+### v0.3 (selesai, dengan catatan)
+
+| # | Kriteria | Bukti |
+|---|---|---|
+| 1 | Video menghasilkan transkrip dengan timestamp lewat job latar belakang | `full_pipeline_transcript_vtt_srt_delete_and_rerun` (Rust ↔ worker Python lewat HTTP) |
+| 2 | Subtitle tampil di pemutar dan mengikuti mode di Pengaturan | `smoke.py` #7–8 (5 cue dimuat browser, track hilang pada mode "tanpa subtitle") |
+| 3 | Klik segmen melompat ke waktunya; unduh SRT/VTT | `smoke.py` #7, `srt_and_vtt_format`, `vtt_escapes_markup…` |
+| 4 | Pembatalan menghentikan mesin dan tidak meninggalkan hasil sebagian | `cancel_midway_stops_engine…`, `test_client_disconnect_stops_transcription` |
+| 5 | Kegagalan jelas dan bisa diulang: mesin mati, folder audio berbeda, tanpa audio | `engine_down_fails_job…`, `mismatched_audio_root_is_detected`, `request_validation` |
+| 6 | Mesin hanya loopback; path audio terkurung | `only_loopback_engines_are_accepted`, `test_rejects_paths_outside_audio_root`, `test_refuses_non_loopback_bind` |
+| 7 | Transkripsi di bawah autentikasi | `smoke.py` #9 |
+| 8 | **Mesin Whisper asli bekerja dengan model nyata** | **Belum teruji otomatis** (model tidak dapat diunduh di lingkungan pengembangan). Adapter diuji terhadap stub (`test_adapter.py`); uji manual: `./scripts/engine.sh` |
+
+### v0.2 (selesai)
+
+| # | Kriteria | Bukti |
+|---|---|---|
+| 1 | Job berjalan di latar belakang dengan progres, bisa dibatalkan dan diulang, tahan restart | `jobs.rs` (lifecycle, FIFO, recover, purge) |
+| 2 | Status job tampil real-time di UI | SSE `/api/events`, halaman Antrean, `smoke.py` #4–5 |
+| 3 | MKV/HEVC/AC3 dapat diputar setelah konversi; file asli tidak berubah | `mkv_h264_is_remuxed…`, `unsupported_codecs_are_transcoded…`, `smoke.py` #4 |
+| 4 | Upload dapat dilanjutkan setelah koneksi putus | `resumable_upload_survives_interruption…`, `smoke.py` #3 (PATCH diputus sungguhan) |
+| 5 | API terlindungi kata sandi; sesi aman; rate limit | `auth.rs` (3 test), `smoke.py` #7 |
+| 6 | Tipe TS berasal dari kontrak dan kontrak tidak menyimpang | `npm run gen:api`, `openapi_documents_every_route` |
+| 7 | yt-dlp opt-in, SSRF tetap diblokir | `sources.rs` (3 test) |
+| 8 | Semua test lulus | lihat v0.3 untuk jumlah terbaru |
+
+## 14. Keputusan yang Belum Dikunci
+
+- Lisensi final (termasuk lisensi FFmpeg LGPL/GPL, model Whisper, model TTS).
+- Batas upload default (kini 2048 MB, dapat dikonfigurasi).
+- Provider translation dan TTS: setelah evaluasi biaya, kualitas, lisensi.
+- TeraBox: tidak dikerjakan sampai ada metode akses sah dan stabil.
+- PostgreSQL/Redis: saat kebutuhan meningkat.
+- Ekspor video dubbing: setelah pipeline audio stabil.
+
+---
+
+## Status v0.3
+
+Berjalan dan teruji: semua fitur v0.2 ditambah transkripsi end-to-end. Total test: 32 unit + 30 integration Rust, 12 Python, 22 Vitest, dan 9 skenario E2E di browser (termasuk subtitle yang dimuat browser dan transkripsi di bawah login). Backend Rust berbicara dengan worker Python **sungguhan** lewat HTTP dalam test integrasi.
+
+**Yang belum terbukti:** mesin Whisper asli dengan model nyata. Di lingkungan pengembangan model tidak bisa diunduh, jadi pipeline diuji dengan mesin `--fake` (protokol, pembatalan, keamanan, dan UI identik) dan adapter faster-whisper diuji terhadap modul palsu. Yang masih mungkin salah hanya hal yang bergantung pada model: kualitas hasil, kecepatan di perangkat Anda, memori, dan perilaku `vad_filter`. Coba satu video berbicara pendek lebih dulu.
+
+Batasan yang disengaja: satu pengguna, rate limit login global, yt-dlp hanya memvalidasi URL awal (opt-in), konversi menggandakan pemakaian disk, metadata media sidecar JSON, transkrip belum bisa diedit, belum ada terjemahan/dubbing (v0.4–v0.5), TeraBox dan proxy HLS tidak dikerjakan.

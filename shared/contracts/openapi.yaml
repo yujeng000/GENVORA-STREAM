@@ -1,0 +1,337 @@
+openapi: 3.1.0
+info:
+  title: GenVora-Stream Core API
+  version: 0.3.0
+  description: >
+    Sumber kebenaran kontrak antara web (TypeScript), core (Rust) dan, mulai v0.3, engine AI (Python).
+    Tipe TypeScript di-generate dengan `npm run gen:api` (apps/web). Test `openapi_documents_every_route`
+    menjaga agar setiap rute backend terdokumentasi di sini.
+    Autentikasi: bila GENVORA_PASSWORD diset, semua /api/* kecuali health dan auth memerlukan cookie sesi `gv_session`.
+servers:
+  - url: http://127.0.0.1:8080
+paths:
+  /api/health:
+    get:
+      summary: Status backend dan fitur aktif (publik)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Health' } } } }
+  /api/auth/login:
+    post:
+      summary: Masuk dengan kata sandi; mengatur cookie sesi HttpOnly
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [password], properties: { password: { type: string } } } } } }
+      responses:
+        '200': { description: Berhasil, content: { application/json: { schema: { $ref: '#/components/schemas/AuthState' } } } }
+        '401': { description: Kata sandi salah }
+        '429': { description: Terlalu banyak percobaan gagal }
+  /api/auth/logout:
+    post: { summary: Keluar dan cabut sesi, responses: { '204': { description: OK } } }
+  /api/auth/me:
+    get:
+      summary: Status autentikasi saat ini (publik)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AuthState' } } } }
+  /api/settings:
+    get:
+      summary: Ambil opsi pemrosesan
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SettingsResponse' } } } }
+    put:
+      summary: Simpan opsi pemrosesan (terjemahan/dubbing dapat dimatikan)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ProcessingOptions' } } } }
+      responses:
+        '200': { description: Tersimpan, content: { application/json: { schema: { $ref: '#/components/schemas/SettingsResponse' } } } }
+        '422': { description: Nilai tidak valid }
+  /api/sources/validate:
+    post:
+      summary: Validasi URL sumber (blokir SSRF). Tidak melakukan fetch.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UrlRequest' } } } }
+      responses:
+        '200': { description: Hasil validasi, content: { application/json: { schema: { $ref: '#/components/schemas/SourceCheck' } } } }
+  /api/sources/resolve:
+    post:
+      summary: Ekstrak URL yang dapat diputar via yt-dlp (opt-in, GENVORA_YTDLP_ENABLED=1)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/UrlRequest' } } } }
+      responses:
+        '200': { description: Berhasil, content: { application/json: { schema: { $ref: '#/components/schemas/ResolvedSource' } } } }
+        '400': { description: URL tidak valid atau diblokir }
+        '415': { description: Sumber tidak dapat diekstrak }
+        '501': { description: Fitur tidak diaktifkan }
+  /api/uploads:
+    post:
+      summary: Unggah video multipart (field "file"). UI memakai tus; ini untuk file kecil dan curl.
+      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, required: [file], properties: { file: { type: string, format: binary } } } } } }
+      responses:
+        '201': { description: Tersimpan, content: { application/json: { schema: { $ref: '#/components/schemas/MediaRecord' } } } }
+        '413': { description: Melebihi batas ukuran }
+        '415': { description: Bukan video yang didukung }
+  /api/tus:
+    options: { summary: Kemampuan server tus (Tus-Version, Tus-Extension, Tus-Max-Size), responses: { '204': { description: OK } } }
+    post:
+      summary: tus creation. Header Tus-Resumable, Upload-Length, Upload-Metadata (filename base64).
+      responses:
+        '201': { description: Dibuat; header Location berisi URL upload }
+        '412': { description: Versi tus tidak cocok }
+        '413': { description: Melebihi batas ukuran }
+  /api/tus/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    options: { summary: Kemampuan server tus, responses: { '204': { description: OK } } }
+    head:
+      summary: Offset saat ini (Upload-Offset). Setelah selesai juga mengembalikan X-Genvora-Media-Id.
+      responses: { '200': { description: OK }, '404': { description: Tidak ada } }
+    patch:
+      summary: Kirim potongan (Content-Type application/offset+octet-stream). Byte terakhir memicu validasi dan pembuatan media.
+      responses:
+        '204': { description: Diterima; Upload-Offset baru, dan X-Genvora-Media-Id bila selesai }
+        '409': { description: Offset tidak cocok atau upload sedang diproses }
+        '413': { description: Melebihi Upload-Length }
+        '415': { description: Content-Type salah atau bukan video yang didukung }
+    delete: { summary: Batalkan dan hapus upload, responses: { '204': { description: OK } } }
+  /api/media:
+    get:
+      summary: Daftar media (terbaru dulu)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/MediaRecord' } } } } } } }
+  /api/media/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      summary: Detail media
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/MediaRecord' } } } }
+        '404': { description: Tidak ada }
+    delete:
+      summary: Hapus media beserta turunan dan job-nya
+      responses: { '204': { description: Dihapus }, '404': { description: Tidak ada } }
+  /api/media/{id}/stream:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      summary: Stream dengan HTTP Range. Menyajikan salinan playback bila ada, selain itu file asli.
+      responses: { '200': { description: Penuh }, '206': { description: Sebagian }, '404': { description: Tidak ada } }
+  /api/media/{id}/prepare:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      summary: Jadwalkan konversi agar dapat diputar browser (remux/transcode)
+      responses:
+        '202': { description: Job dibuat atau job aktif dikembalikan, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '409': { description: Sudah dapat diputar }
+  /api/media/{id}/transcribe:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      summary: Jadwalkan transkripsi (ASR) lewat mesin lokal. Bahasa kosong/"auto" = deteksi otomatis.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TranscribeRequest' } } } }
+      responses:
+        '202': { description: Job dibuat, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '400': { description: Kode bahasa tidak valid }
+        '404': { description: Media tidak ada }
+        '409': { description: Transkrip sudah ada, atau video tidak punya audio }
+        '501': { description: Mesin transkripsi tidak dikonfigurasi }
+  /api/media/{id}/transcript:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      summary: Transkrip lengkap dengan timestamp
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Transcript' } } } }
+        '404': { description: Belum ada }
+    delete:
+      summary: Hapus transkrip (agar bisa dibuat ulang)
+      responses: { '204': { description: Dihapus }, '404': { description: Belum ada } }
+  /api/media/{id}/transcript.vtt:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      summary: Subtitle WebVTT (untuk elemen track di pemutar)
+      responses: { '200': { description: text/vtt, content: { text/vtt: { schema: { type: string } } } }, '404': { description: Belum ada } }
+  /api/media/{id}/transcript.srt:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      summary: Subtitle SRT (unduhan)
+      responses: { '200': { description: application/x-subrip, content: { application/x-subrip: { schema: { type: string } } } }, '404': { description: Belum ada } }
+  /api/jobs:
+    get:
+      summary: Daftar job (200 terbaru)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Job' } } } } } } }
+  /api/jobs/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      summary: Detail job
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '404': { description: Tidak ada } }
+  /api/jobs/{id}/cancel:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      summary: Batalkan job (queued langsung, running dihentikan)
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '409': { description: Sudah selesai } }
+  /api/jobs/{id}/retry:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      summary: Ulangi job gagal atau dibatalkan
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '409': { description: Tidak dapat diulang } }
+  /api/events:
+    get:
+      summary: "Server-Sent Events. Event `job` berisi objek Job setiap kali status/progres berubah."
+      responses: { '200': { description: text/event-stream, content: { text/event-stream: { schema: { type: string } } } } }
+components:
+  schemas:
+    SubtitleMode: { type: string, enum: [off, original, translated, both] }
+    PlaybackMode: { type: string, enum: [original, subtitled, dubbed] }
+    SourceKind: { type: string, enum: [direct, hls, unknown] }
+    JobKind: { type: string, enum: [prepare_playback, transcribe] }
+    JobStatus: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
+    ProcessingOptions:
+      type: object
+      required: [translation_enabled, dubbing_enabled, subtitle_mode, target_language]
+      properties:
+        translation_enabled: { type: boolean }
+        dubbing_enabled: { type: boolean, description: Preferensi pengguna; efektif hanya bila translation_enabled true }
+        subtitle_mode: { $ref: '#/components/schemas/SubtitleMode' }
+        target_language: { type: string, description: 'Tag bahasa, mis. id, en, pt-br. Tidak valid -> id' }
+    EffectiveOptions:
+      allOf:
+        - $ref: '#/components/schemas/ProcessingOptions'
+        - type: object
+          required: [playback_mode]
+          properties: { playback_mode: { $ref: '#/components/schemas/PlaybackMode' } }
+    SettingsResponse:
+      type: object
+      required: [options, effective]
+      properties:
+        options: { $ref: '#/components/schemas/ProcessingOptions' }
+        effective: { $ref: '#/components/schemas/EffectiveOptions' }
+    TranscriptionStatus:
+      type: object
+      required: [configured, available, engine, model, reason]
+      properties:
+        configured: { type: boolean, description: GENVORA_ENGINE_URL diset }
+        available: { type: boolean, description: Mesin berjalan dan folder audionya cocok dengan backend }
+        engine: { type: [string, 'null'] }
+        model: { type: [string, 'null'] }
+        reason: { type: [string, 'null'], description: Alasan bila tidak tersedia }
+    Features:
+      type: object
+      required: [ytdlp, auth_required, transcription]
+      properties:
+        ytdlp: { type: boolean }
+        auth_required: { type: boolean }
+        transcription: { $ref: '#/components/schemas/TranscriptionStatus' }
+    TranscribeRequest:
+      type: object
+      properties:
+        language: { type: [string, 'null'], description: 'Tag bahasa (en, id, pt-br) atau null/"auto" untuk deteksi otomatis' }
+    TranscriptInfo:
+      type: object
+      required: [language, segment_count, duration, model, created_at]
+      properties:
+        language: { type: string }
+        segment_count: { type: integer }
+        duration: { type: [number, 'null'] }
+        model: { type: string }
+        created_at: { type: integer }
+    Segment:
+      type: object
+      required: [id, start, end, text]
+      properties:
+        id: { type: integer }
+        start: { type: number, description: Detik }
+        end: { type: number }
+        text: { type: string }
+    Transcript:
+      type: object
+      required: [language, language_probability, duration, engine, model, created_at, segments]
+      properties:
+        language: { type: string }
+        language_probability: { type: [number, 'null'] }
+        duration: { type: [number, 'null'] }
+        engine: { type: string }
+        model: { type: string }
+        created_at: { type: integer }
+        segments: { type: array, items: { $ref: '#/components/schemas/Segment' } }
+    Health:
+      type: object
+      required: [status, version, ffprobe, ffmpeg, max_upload_bytes, features]
+      properties:
+        status: { type: string }
+        version: { type: string }
+        ffprobe: { type: boolean }
+        ffmpeg: { type: boolean }
+        max_upload_bytes: { type: integer }
+        features: { $ref: '#/components/schemas/Features' }
+    AuthState:
+      type: object
+      required: [auth_required, authenticated]
+      properties: { auth_required: { type: boolean }, authenticated: { type: boolean } }
+    UrlRequest:
+      type: object
+      required: [url]
+      properties: { url: { type: string } }
+    SourceCheck:
+      type: object
+      required: [ok, kind, normalized_url, reason]
+      properties:
+        ok: { type: boolean }
+        kind: { oneOf: [{ $ref: '#/components/schemas/SourceKind' }, { type: 'null' }] }
+        normalized_url: { type: [string, 'null'] }
+        reason: { type: [string, 'null'] }
+    ResolvedSource:
+      type: object
+      required: [title, duration_secs, stream_url, kind, note]
+      properties:
+        title: { type: [string, 'null'] }
+        duration_secs: { type: [number, 'null'] }
+        stream_url: { type: string }
+        kind: { $ref: '#/components/schemas/SourceKind' }
+        note: { type: [string, 'null'] }
+    VideoStream:
+      type: object
+      required: [codec, width, height, fps]
+      properties:
+        codec: { type: string }
+        width: { type: integer }
+        height: { type: integer }
+        fps: { type: [number, 'null'] }
+        pix_fmt: { type: [string, 'null'] }
+    AudioStream:
+      type: object
+      required: [codec, channels, sample_rate, language]
+      properties:
+        codec: { type: string }
+        channels: { type: [integer, 'null'] }
+        sample_rate: { type: [integer, 'null'] }
+        language: { type: [string, 'null'] }
+    MediaInfo:
+      type: object
+      required: [container, duration_secs, bit_rate, video, audio]
+      properties:
+        container: { type: string }
+        duration_secs: { type: [number, 'null'] }
+        bit_rate: { type: [integer, 'null'] }
+        video: { $ref: '#/components/schemas/VideoStream' }
+        audio: { type: array, items: { $ref: '#/components/schemas/AudioStream' } }
+    MediaRecord:
+      type: object
+      required: [id, display_name, size_bytes, created_at, file_name, info, browser_playable, playback_note, playback_file, transcript]
+      properties:
+        id: { type: string, format: uuid }
+        display_name: { type: string }
+        size_bytes: { type: integer }
+        created_at: { type: integer, description: Unix detik }
+        file_name: { type: string }
+        info: { $ref: '#/components/schemas/MediaInfo' }
+        browser_playable: { type: boolean, description: Apakah FILE ASLI aman diputar browser }
+        playback_note: { type: [string, 'null'] }
+        playback_file: { type: [string, 'null'], description: Salinan hasil konversi bila sudah siap }
+        transcript: { oneOf: [{ $ref: '#/components/schemas/TranscriptInfo' }, { type: 'null' }], description: Ringkasan transkrip bila sudah dibuat }
+    Job:
+      type: object
+      required: [id, kind, media_id, status, progress, error, params, attempts, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { $ref: '#/components/schemas/JobKind' }
+        media_id: { type: [string, 'null'], format: uuid }
+        status: { $ref: '#/components/schemas/JobStatus' }
+        progress: { type: number, minimum: 0, maximum: 1 }
+        error: { type: [string, 'null'] }
+        params: { type: [object, 'null'], additionalProperties: true, description: 'Parameter job, mis. {"language":"en"}' }
+        attempts: { type: integer }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+    Error:
+      type: object
+      properties: { error: { type: object, properties: { code: { type: string }, message: { type: string } } } }

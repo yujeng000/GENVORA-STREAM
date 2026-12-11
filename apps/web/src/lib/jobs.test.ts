@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import { activeCount, KIND_LABEL, latestJobFor, needsRefresh, needsTranscriptRefresh, progressLabel, upsertJob } from './jobs';
+import type { Job, MediaRecord } from '../types';
+
+const job = (o: Partial<Job>): Job => ({
+  id: 'j1', kind: 'prepare_playback', media_id: 'm1', status: 'queued', progress: 0, error: null, params: null, attempts: 0, created_at: 1, updated_at: 1, ...o,
+});
+
+describe('jobs', () => {
+  it('upsert mengganti job yang sama dan menambah yang baru (terbaru di atas)', () => {
+    const a = job({ id: 'a', created_at: 1 });
+    const list = upsertJob([a], job({ id: 'b', created_at: 2 }));
+    expect(list.map((j) => j.id)).toEqual(['b', 'a']);
+    const updated = upsertJob(list, job({ id: 'a', created_at: 1, status: 'running', progress: 0.4 }));
+    expect(updated).toHaveLength(2);
+    expect(updated.find((j) => j.id === 'a')?.status).toBe('running');
+    expect(list.find((j) => j.id === 'a')?.status).toBe('queued'); // input tidak diubah
+  });
+
+  it('latestJobFor memilih job terbaru untuk media', () => {
+    const jobs = [job({ id: 'old', created_at: 1, status: 'failed' }), job({ id: 'new', created_at: 5 }), job({ id: 'x', media_id: 'm2', created_at: 9 })];
+    expect(latestJobFor(jobs, 'm1')?.id).toBe('new');
+    expect(latestJobFor(jobs, 'zzz')).toBeUndefined();
+  });
+
+  it('latestJobFor dapat disaring menurut jenis', () => {
+    const jobs = [job({ id: 'p', created_at: 1 }), job({ id: 't', kind: 'transcribe', created_at: 5 })];
+    expect(latestJobFor(jobs, 'm1')?.id).toBe('t');
+    expect(latestJobFor(jobs, 'm1', 'prepare_playback')?.id).toBe('p');
+    expect(latestJobFor(jobs, 'm1', 'transcribe')?.id).toBe('t');
+  });
+
+  it('label menurut jenis job', () => {
+    expect(KIND_LABEL.transcribe).toBe('Transkripsi');
+    expect(progressLabel(job({ kind: 'transcribe', status: 'running', progress: 0.5 }))).toBe('Mentranskripsi 50%');
+  });
+
+  it('needsTranscriptRefresh hanya bila job sukses dan rekaman belum punya transkrip', () => {
+    const rec = { transcript: null } as MediaRecord;
+    expect(needsTranscriptRefresh(rec, job({ kind: 'transcribe', status: 'succeeded' }))).toBe(true);
+    expect(needsTranscriptRefresh({ transcript: { language: 'en' } } as MediaRecord, job({ status: 'succeeded' }))).toBe(false);
+    expect(needsTranscriptRefresh(rec, job({ status: 'running' }))).toBe(false);
+  });
+
+  it('activeCount hanya menghitung queued dan running', () => {
+    expect(activeCount([job({ status: 'queued' }), job({ id: '2', status: 'running' }), job({ id: '3', status: 'failed' }), job({ id: '4', status: 'succeeded' })])).toBe(2);
+  });
+
+  it('label progres', () => {
+    expect(progressLabel(job({ status: 'running', progress: 0.426 }))).toBe('Mengonversi 43%');
+    expect(progressLabel(job({ status: 'cancelled' }))).toBe('Dibatalkan');
+  });
+
+  it('needsRefresh hanya bila job sukses tetapi rekaman belum punya playback_file', () => {
+    const rec = { browser_playable: false, playback_file: null } as MediaRecord;
+    expect(needsRefresh(rec, job({ status: 'succeeded' }))).toBe(true);
+    expect(needsRefresh({ ...rec, playback_file: 'playback.mp4' }, job({ status: 'succeeded' }))).toBe(false);
+    expect(needsRefresh(rec, job({ status: 'running' }))).toBe(false);
+    expect(needsRefresh(null, job({ status: 'succeeded' }))).toBe(false);
+  });
+});
