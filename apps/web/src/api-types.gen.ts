@@ -334,6 +334,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Impor video dari tautan ke Pustaka lewat yt-dlp (opt-in). Pengguna wajib menyatakan berhak mengunduh. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ImportRequest"];
+                };
+            };
+            responses: {
+                /** @description Job impor dibuat (atau job aktif untuk URL yang sama dikembalikan); media_id terisi setelah selesai */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Job"];
+                    };
+                };
+                /** @description URL tidak valid/diblokir */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Fitur tidak diaktifkan */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/uploads": {
         parameters: {
             query?: never;
@@ -1260,7 +1314,7 @@ export interface components {
         /** @enum {string} */
         SourceKind: "direct" | "hls" | "unknown";
         /** @enum {string} */
-        JobKind: "prepare_playback" | "transcribe";
+        JobKind: "prepare_playback" | "transcribe" | "import_url";
         /** @enum {string} */
         JobStatus: "queued" | "running" | "succeeded" | "failed" | "cancelled";
         ProcessingOptions: {
@@ -1289,7 +1343,10 @@ export interface components {
             reason: string | null;
         };
         Features: {
+            /** @description Ekstraksi dan impor yt-dlp diaktifkan di server */
             ytdlp: boolean;
+            /** @description Biner yt-dlp ditemukan dan berjalan (hanya dicek bila ytdlp aktif) */
+            ytdlp_installed: boolean;
             auth_required: boolean;
             transcription: components["schemas"]["TranscriptionStatus"];
         };
@@ -1331,6 +1388,11 @@ export interface components {
         AuthState: {
             auth_required: boolean;
             authenticated: boolean;
+        };
+        ImportRequest: {
+            url: string;
+            /** @description Harus true; pernyataan pengguna bahwa ia berhak mengunduh video ini */
+            confirm_rights: boolean;
         };
         UrlRequest: {
             url: string;
@@ -1382,6 +1444,8 @@ export interface components {
             playback_note: string | null;
             /** @description Salinan hasil konversi bila sudah siap */
             playback_file: string | null;
+            /** @description Tautan asal bila video diimpor dari URL */
+            source_url: string | null;
             /** @description Ringkasan transkrip bila sudah dibuat */
             transcript: components["schemas"]["TranscriptInfo"] | null;
         };

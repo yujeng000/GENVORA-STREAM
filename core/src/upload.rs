@@ -49,6 +49,7 @@ pub async fn finalize_upload(st: &SharedState, tmp: &Path, size: u64, display_na
         playback_note,
         playback_file: None,
         transcript: None,
+        source_url: None,
     };
     let finalize: Result<(), std::io::Error> = async {
         tokio::fs::create_dir_all(st.storage.media_dir(id)).await?;

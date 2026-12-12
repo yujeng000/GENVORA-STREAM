@@ -28,6 +28,9 @@ pub struct MediaRecord {
     /// Ringkasan transkrip bila sudah dibuat (isi lengkap di storage/subtitles/<id>/).
     #[serde(default)]
     pub transcript: Option<TranscriptInfo>,
+    /// Tautan asal bila video diimpor dari URL.
+    #[serde(default)]
+    pub source_url: Option<String>,
 }
 
 pub struct Storage {
@@ -53,7 +56,8 @@ impl Storage {
         // Sisa upload multipart yang terputus tidak berguna lagi (upload tus dipertahankan).
         let mut rd = fs::read_dir(root.join("temp")).await?;
         while let Some(e) = rd.next_entry().await? {
-            let _ = fs::remove_file(e.path()).await;
+            // file .part upload terputus, dan folder impor/unduhan yang tidak sempat dibersihkan
+            let _ = if e.file_type().await.map(|t| t.is_dir()).unwrap_or(false) { fs::remove_dir_all(e.path()).await } else { fs::remove_file(e.path()).await };
         }
         Ok(Self { root, rec_lock: Mutex::new(()) })
     }
@@ -63,6 +67,9 @@ impl Storage {
     }
     pub fn temp_path(&self, id: Uuid) -> PathBuf {
         self.root.join("temp").join(format!("{id}.part"))
+    }
+    pub fn import_dir(&self, job_id: Uuid) -> PathBuf {
+        self.root.join("temp").join(format!("import-{job_id}"))
     }
     pub fn tus_part(&self, id: Uuid) -> PathBuf {
         self.root.join("tus").join(format!("{id}.part"))

@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod engine;
 pub mod error;
+pub mod importer;
 pub mod jobs;
 pub mod media;
 pub mod options;
@@ -34,6 +35,8 @@ pub struct AppState {
     pub engine: Option<engine::EngineClient>,
     /// Satu transkripsi pada satu waktu.
     pub engine_gate: Arc<tokio::sync::Semaphore>,
+    /// Cache singkat status terpasangnya yt-dlp (menjalankan --version tidak murah).
+    pub ytdlp_probe: Mutex<Option<(std::time::Instant, bool)>>,
     /// id upload tus yang sedang menerima PATCH (mencegah dua PATCH bersamaan).
     pub tus_busy: Mutex<HashSet<Uuid>>,
 }
@@ -66,6 +69,7 @@ pub async fn build_app(config: config::Config) -> std::io::Result<Router> {
         auth,
         engine,
         engine_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+        ytdlp_probe: Mutex::new(None),
         tus_busy: Mutex::new(HashSet::new()),
     });
     worker::spawn_workers(state.clone());

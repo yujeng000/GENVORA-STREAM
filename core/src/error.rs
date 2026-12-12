@@ -19,6 +19,19 @@ pub enum ApiError {
     Internal(String),
 }
 
+impl ApiError {
+    /// Pesan singkat yang aman ditampilkan ke pengguna (tanpa detail internal).
+    pub fn user_message(&self) -> String {
+        match self {
+            ApiError::BadRequest(m) | ApiError::Conflict(m) | ApiError::Precondition(m) | ApiError::Unsupported(m) | ApiError::TooManyRequests(m) | ApiError::Disabled(m) => m.clone(),
+            ApiError::TooLarge(max) => format!("File melebihi batas {} MB", max / (1024 * 1024)),
+            ApiError::Unauthorized => "Perlu masuk terlebih dahulu".into(),
+            ApiError::NotFound => "Data tidak ditemukan".into(),
+            ApiError::Internal(_) => "Terjadi kesalahan pada server".into(),
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code, message) = match self {

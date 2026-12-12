@@ -59,6 +59,7 @@ export const api = {
   getTranscript: (id: string) => request<Transcript>(`/media/${enc(id)}/transcript`),
   deleteTranscript: (id: string) => request<void>(`/media/${enc(id)}/transcript`, { method: 'DELETE' }),
   transcriptUrl: (id: string, ext: 'vtt' | 'srt') => `/api/media/${enc(id)}/transcript.${ext}`,
+  importSource: (url: string, confirmRights: boolean) => request<Job>('/sources/import', json('POST', { url, confirm_rights: confirmRights })),
   listJobs: () => request<{ items: Job[] }>('/jobs').then((r) => r.items),
   cancelJob: (id: string) => request<Job>(`/jobs/${enc(id)}/cancel`, json('POST')),
   retryJob: (id: string) => request<Job>(`/jobs/${enc(id)}/retry`, json('POST')),

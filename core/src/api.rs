@@ -61,6 +61,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/sources/validate", post(validate_source))
         .route("/api/sources/resolve", post(resolve_source))
+        .route("/api/sources/import", post(import_source))
         .route("/api/media", get(list_media))
         .route("/api/media/:id", get(get_media).delete(delete_media))
         .route("/api/media/:id/stream", get(stream_media))
@@ -143,10 +144,26 @@ async fn health(State(st): State<SharedState>) -> Json<serde_json::Value> {
         "max_upload_bytes": st.config.max_upload_bytes,
         "features": {
             "ytdlp": st.config.ytdlp_enabled,
+            "ytdlp_installed": ytdlp_installed(&st).await,
             "auth_required": st.auth.required(),
             "transcription": transcription_status(&st).await,
         },
     }))
+}
+
+/// Apakah yt-dlp terpasang (hanya dicek bila fitur diaktifkan; hasil di-cache 60 detik).
+async fn ytdlp_installed(st: &SharedState) -> bool {
+    if !st.config.ytdlp_enabled {
+        return false;
+    }
+    if let Some((at, ok)) = *st.ytdlp_probe.lock().unwrap_or_else(|p| p.into_inner()) {
+        if at.elapsed() < std::time::Duration::from_secs(60) {
+            return ok;
+        }
+    }
+    let ok = media::binary_runs(&st.config.ytdlp_bin, "--version").await;
+    *st.ytdlp_probe.lock().unwrap_or_else(|p| p.into_inner()) = Some((std::time::Instant::now(), ok));
+    ok
 }
 
 /// Status mesin transkripsi: dikonfigurasi, berjalan, dan folder audio-nya cocok dengan backend.
@@ -207,6 +224,26 @@ async fn resolve_source(State(st): State<SharedState>, Json(req): Json<UrlReq>) 
     let checked = url_guard::check(&req.url, st.config.allow_private_urls).await.map_err(|e| ApiError::BadRequest(e.message().to_string()))?;
     let resolved = sources::resolve_ytdlp(&st.config.ytdlp_bin, &checked.normalized).await.map_err(ApiError::Unsupported)?;
     Ok(Json(resolved))
+}
+
+#[derive(Deserialize)]
+struct ImportReq {
+    url: String,
+    /// Pernyataan pengguna bahwa ia berhak mengunduh video ini. Wajib true.
+    #[serde(default)]
+    confirm_rights: bool,
+}
+
+async fn import_source(State(st): State<SharedState>, Json(req): Json<ImportReq>) -> Result<(StatusCode, Json<Job>), ApiError> {
+    if !st.config.ytdlp_enabled {
+        return Err(ApiError::Disabled("Impor dari tautan tidak diaktifkan (set GENVORA_YTDLP_ENABLED=1 dan pasang yt-dlp).".into()));
+    }
+    if !req.confirm_rights {
+        return Err(ApiError::BadRequest("Konfirmasi diperlukan: Anda harus berhak mengunduh video ini (milik sendiri, berlisensi bebas, atau diizinkan pemiliknya).".into()));
+    }
+    let checked = url_guard::check(&req.url, st.config.allow_private_urls).await.map_err(|e| ApiError::BadRequest(e.message().to_string()))?;
+    let job = st.jobs.enqueue_with(JobKind::ImportUrl, None, Some(json!({ "url": checked.normalized }))).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
 // ---------- media ----------

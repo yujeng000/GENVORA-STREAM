@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useJobs } from '../hooks/useJobs';
-import { KIND_LABEL, progressLabel } from '../lib/jobs';
+import { hostOf, importUrlOf, KIND_LABEL, progressLabel } from '../lib/jobs';
 import { formatDate } from '../lib/format';
 import { api } from '../services/api';
 import type { MediaRecord } from '../types';
@@ -22,7 +22,7 @@ export function Queue() {
     <>
       <h1>Antrean</h1>
       <p className="lead">
-        Pekerjaan latar belakang: penyiapan pemutaran (konversi format) dan transkripsi.
+        Pekerjaan latar belakang: impor dari tautan, penyiapan pemutaran (konversi format), dan transkripsi.
         <span className="live" data-live={live}>
           {live ? 'Terhubung langsung' : 'Menyambung ulang…'}
         </span>
@@ -45,6 +45,8 @@ export function Queue() {
                     <Link to={`/watch/${j.media_id}`} className="truncate">
                       {names.get(j.media_id)}
                     </Link>
+                  ) : j.kind === 'import_url' ? (
+                    <span className="truncate">{hostOf(importUrlOf(j)) || 'Tautan'}</span>
                   ) : (
                     <span className="truncate muted">Media dihapus</span>
                   )}

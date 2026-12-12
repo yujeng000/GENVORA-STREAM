@@ -1,4 +1,5 @@
 import { formatBytes, formatDate, formatDuration, resolutionLabel } from '../lib/format';
+import { hostOf } from '../lib/jobs';
 import type { MediaRecord } from '../types';
 
 export function MediaFacts({ rec }: { rec: MediaRecord }) {
@@ -8,8 +9,9 @@ export function MediaFacts({ rec }: { rec: MediaRecord }) {
     ['Resolusi', resolutionLabel(rec.info.video.width, rec.info.video.height)],
     ['Codec', `${rec.info.video.codec} / ${audio}`],
     ['Ukuran', formatBytes(rec.size_bytes)],
-    ['Diunggah', formatDate(rec.created_at)],
+    [rec.source_url ? 'Diimpor' : 'Diunggah', formatDate(rec.created_at)],
   ];
+  if (rec.source_url) rows.push(['Sumber', hostOf(rec.source_url) || rec.source_url]);
   return (
     <dl className="facts">
       {rows.map(([k, v]) => (

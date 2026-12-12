@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub enum JobKind {
     PreparePlayback,
     Transcribe,
+    ImportUrl,
 }
 
 impl JobKind {
@@ -22,12 +23,14 @@ impl JobKind {
         match self {
             JobKind::PreparePlayback => "prepare_playback",
             JobKind::Transcribe => "transcribe",
+            JobKind::ImportUrl => "import_url",
         }
     }
     fn parse(s: &str) -> Option<Self> {
         match s {
             "prepare_playback" => Some(JobKind::PreparePlayback),
             "transcribe" => Some(JobKind::Transcribe),
+            "import_url" => Some(JobKind::ImportUrl),
             _ => None,
         }
     }
@@ -184,10 +187,14 @@ impl JobManager {
             .db
             .call(move |c| {
                 let tx = c.transaction()?;
+                // Dedupe: job aktif untuk media yang sama; untuk job tanpa media (impor) menurut parameternya.
                 let existing = tx
                     .query_row(
-                        &format!("SELECT {COLS} FROM jobs WHERE kind=?1 AND media_id IS ?2 AND status IN ('queued','running') LIMIT 1"),
-                        params![kind.as_str(), media],
+                        &format!(
+                            "SELECT {COLS} FROM jobs WHERE kind=?1 AND status IN ('queued','running') AND \
+                             ((?2 IS NOT NULL AND media_id=?2) OR (?2 IS NULL AND media_id IS NULL AND params IS ?3)) LIMIT 1"
+                        ),
+                        params![kind.as_str(), media, params],
                         row_to_job,
                     )
                     .optional()?;
@@ -209,6 +216,13 @@ impl JobManager {
             self.wake.notify_one();
         }
         Ok(job.0)
+    }
+
+    /// Mengaitkan job (mis. impor) dengan media yang dihasilkannya.
+    pub async fn set_media(&self, id: Uuid, media_id: Uuid) -> Result<(), ApiError> {
+        let m = media_id.to_string();
+        self.db.call(move |c| c.execute("UPDATE jobs SET media_id=?2 WHERE id=?1", params![id.to_string(), m])).await?;
+        Ok(())
     }
 
     /// Mengambil job queued tertua secara atomik dan menandainya running.

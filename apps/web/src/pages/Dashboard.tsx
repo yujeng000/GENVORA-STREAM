@@ -50,6 +50,11 @@ export function Dashboard() {
                 ? `Mesin transkripsi aktif (${health.features.transcription.engine}, model ${health.features.transcription.model})`
                 : `Transkripsi belum aktif: ${health.features.transcription.reason ?? 'mesin tidak tersedia'}`}
             </li>
+            {health.features.ytdlp && (
+              <li data-ok={health.features.ytdlp_installed}>
+                {health.features.ytdlp_installed ? 'Impor dari tautan aktif (yt-dlp)' : 'Impor dari tautan aktif, tetapi yt-dlp belum terpasang'}
+              </li>
+            )}
             <li data-ok={health.features.auth_required}>{health.features.auth_required ? 'Dilindungi kata sandi' : 'Tanpa kata sandi (hanya aman di komputer ini)'}</li>
             <li data-ok="true">Batas upload {formatBytes(health.max_upload_bytes)}</li>
           </ul>

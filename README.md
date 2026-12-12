@@ -1,11 +1,11 @@
 # GenVora-Stream
-## Panduan Proyek (revisi 3)
+## Panduan Proyek (revisi 4)
 
 **Konsep:** AI Video Streaming, Translation & Dubbing Platform
 **Target aplikasi:** Web-only
 **Status repository:** Private selama pengembangan
 **Lisensi:** Belum ditentukan; keputusan diambil menjelang rilis publik. Jangan menambahkan berkas LICENSE dulu.
-**Versi saat ini:** v0.3 (Speech Recognition) sudah berjalan. Lihat bagian [Status](#status-v03), terutama catatan bahwa mesin Whisper asli belum diuji otomatis.
+**Versi saat ini:** v0.3.1 (Speech Recognition + Impor dari tautan) sudah berjalan. Lihat bagian [Status](#status-v031), terutama catatan bahwa **mesin Whisper asli dan yt-dlp asli belum diuji otomatis**.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -81,7 +81,12 @@ Direncanakan: URL video langsung (MP4/WebM), HLS (.m3u8), yt-dlp untuk situs yan
 
 Yang berjalan di v0.2:
 - **URL langsung dan HLS**: diputar langsung oleh browser. Server memvalidasi URL (anti-SSRF) tetapi tidak mengunduh apa pun.
-- **yt-dlp (opt-in)**: dengan `GENVORA_YTDLP_ENABLED=1`, tautan halaman web dicoba diekstrak menjadi satu URL yang bisa diputar browser (MP4/WebM dengan audio+video, atau HLS). Tidak ada unduhan, dan sumber yang butuh login/DRM atau yang video dan audionya terpisah akan ditolak dengan pesan jelas. Lihat risiko di bagian 10.
+- **yt-dlp (opt-in)**: dengan `GENVORA_YTDLP_ENABLED=1` dan yt-dlp terpasang (plus FFmpeg untuk menggabung suara dan gambar), ada dua kemampuan:
+  1. **Putar**: tautan halaman web dicoba diekstrak menjadi satu URL yang bisa diputar browser (hanya format yang audio+video-nya sudah menyatu, atau HLS).
+  2. **Impor ke Pustaka (v0.3.1)**: server mengunduh videonya (maks. 1080p, 180 menit, dan sesuai batas ukuran upload; semuanya dapat diatur) lalu memasukkannya ke Pustaka sebagai media biasa. Sesudah itu konversi, transkripsi, dan fitur AI berikutnya bekerja persis seperti video yang diunggah. Ini satu-satunya cara agar video dari tautan bisa ditranskripsi atau diterjemahkan.
+  - Pengguna **wajib mencentang pernyataan berhak mengunduh** (API menolak tanpa `confirm_rights`). Ini pernyataan, bukan penegakan: tanggung jawab hukum tetap pada Anda, dan banyak situs (termasuk YouTube) melarang pengunduhan di ketentuan layanannya.
+  - Ditolak sebelum mengunduh: siaran langsung, video lebih panjang dari batas, URL yang mengarah ke jaringan privat. Hasil unduhan divalidasi isinya (FFprobe) seperti upload. Tidak ada dukungan cookie/login, jadi video privat, berumur-terbatas, atau yang meminta verifikasi "bukan robot" akan gagal dengan pesan dari yt-dlp.
+  - Situs besar sering mengubah pertahanannya sehingga yt-dlp perlu diperbarui (`pip install -U yt-dlp`). Kegagalan unduhan dari situs tertentu adalah hal yang wajar dan bukan bug aplikasi.
 - **TeraBox**: **tidak diimplementasikan**, karena belum ada metode akses yang sah dan stabil (lihat `providers/terabox/README.md`).
 - Proxy HLS: belum dibuat; tidak dibutuhkan selama server sumber mengizinkan CORS.
 
@@ -165,7 +170,7 @@ Rust + Axum, **satu crate** `core/` (modular monolith). Modul sebagai file/modul
 | `jobs` + `worker` + `transcode` (Job Manager) | Antrean persisten (SQLite), progres, batal/ulang, event SSE, konversi FFmpeg | ✅ v0.2 |
 | `auth` | Kata sandi tunggal, sesi cookie, rate limit login | ✅ v0.2 |
 | `tus` | Upload resumable (creation, termination) | ✅ v0.2 |
-| `sources` | Adapter yt-dlp (opt-in) | ✅ v0.2 |
+| `sources` + `importer` | Adapter yt-dlp (opt-in): ekstrak URL putar, dan impor ke Pustaka | ✅ v0.2 / v0.3.1 |
 | `db` | SQLite + migrasi berversi | ✅ v0.2 |
 | Provider Manager | Pilihan provider, health check, fallback | v0.4 |
 
@@ -247,6 +252,7 @@ Sudah diterapkan di v0.1:
 Keterbatasan yang perlu Anda ketahui:
 - Rate limit login bersifat **global**, bukan per klien: pihak luar bisa sengaja memicu blokir 10 menit. Dapat diperbaiki bila ada reverse proxy tepercaya untuk membaca IP klien.
 - **yt-dlp mengikuti redirect sendiri**; hanya URL awal yang divalidasi anti-SSRF. Karena itu fitur ini opt-in. Pin IP hasil resolve belum ada.
+- Impor dari tautan: URL dipakai sebagai argumen setelah `--` (tanpa shell), durasi/ukuran/resolusi dibatasi, file hasil dicek isinya, folder unduhan sementara dibersihkan (juga saat gagal, dibatalkan, atau server mati). Job impor berjalan di antrean yang sama dengan job lain (`GENVORA_JOB_CONCURRENCY`), jadi satu impor panjang dapat menahan job lain bila konkurensi 1.
 - Mode `GENVORA_ALLOW_PRIVATE_URLS=1` mematikan perlindungan SSRF; hanya untuk pengembangan/test.
 - Satu pengguna saja: tidak ada akun atau peran; semua yang login melihat semua media.
 - Perlindungan CSRF mengandalkan SameSite=Strict (tanpa token CSRF terpisah).
@@ -273,6 +279,9 @@ Repo, struktur modular, UI, backend, kontrak API, player URL langsung/HLS, uploa
 Job Manager + SQLite + status real-time (SSE), autentikasi kata sandi, remux/transcode FFmpeg otomatis, upload resumable (tus), codegen tipe TypeScript dari OpenAPI (dengan test penjaga kontrak), yt-dlp opt-in, dan test URL langsung.
 
 Tidak dikerjakan (disengaja): adapter TeraBox (tidak ada akses sah yang stabil) dan proxy HLS (belum dibutuhkan). Lihat `docs/V0.2_NEXT_STEPS.md`.
+
+### v0.3.1: Impor dari tautan ✅
+Jenis job `import_url`, endpoint `POST /api/sources/import`, tombol Impor ke Pustaka (dengan konfirmasi hak), progres unduhan, pembatalan, pembersihan, `source_url` pada media, serta batas durasi/resolusi/ukuran. Dikerjakan sebelum terjemahan agar video dari tautan ikut mendapat transkripsi dan terjemahan.
 
 ### v0.3: Speech Recognition ✅
 Worker Python faster-whisper (HTTP lokal), job `transcribe` (ekstraksi audio, ASR, simpan), parameter job di SQLite (migrasi 0002, dipakai ulang saat retry), transkrip dengan timestamp, subtitle WebVTT di pemutar, ekspor SRT/VTT, panel transkrip (klik untuk lompat), halaman Subtitle, transkripsi otomatis opsional yang menghormati pengaturan subtitle, dan status mesin di `/api/health`.
@@ -307,6 +316,18 @@ Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, ke
 | 8 | URL media langsung dapat diputar | `smoke.py` memutar URL lokal (dengan `GENVORA_ALLOW_PRIVATE_URLS=1`) |
 | 9 | File asli tidak berubah | test membandingkan byte file tersimpan dengan yang diunggah |
 | 10 | Test dasar lulus | lihat v0.2 |
+
+### v0.3.1 (selesai, dengan catatan)
+
+| # | Kriteria | Bukti |
+|---|---|---|
+| 1 | Impor tautan menghasilkan media biasa (bisa diputar, ditranskripsi) | `happy_path_imports_into_library_like_an_upload`, `smoke.py` #6b |
+| 2 | Wajib konfirmasi hak; mati secara default | `disabled_by_default_and_requires_rights_confirmation` |
+| 3 | URL privat/aneh ditolak sebelum job dibuat | `private_and_invalid_urls_are_rejected_before_any_job`, `args_are_safe_and_bounded` |
+| 4 | Siaran langsung dan video terlalu panjang ditolak sebelum mengunduh | `live_streams_and_overlong_videos_are_refused…` |
+| 5 | Kegagalan jelas; pembatalan menghentikan unduhan; tidak ada sisa file | `ytdlp_errors_surface…`, `cancel_during_download…`, `downloaded_file_that_is_not_a_video…` |
+| 6 | URL sama tidak menggandakan job | `same_url_is_deduplicated…` |
+| 7 | **yt-dlp asli bekerja terhadap situs sungguhan** | **Belum teruji** (tidak ada akses internet di lingkungan pengembangan). Diuji dengan yt-dlp palsu yang meniru antarmuka CLI-nya |
 
 ### v0.3 (selesai, dengan catatan)
 
@@ -345,10 +366,10 @@ Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, ke
 
 ---
 
-## Status v0.3
+## Status v0.3.1
 
-Berjalan dan teruji: semua fitur v0.2 ditambah transkripsi end-to-end. Total test: 32 unit + 30 integration Rust, 12 Python, 22 Vitest, dan 9 skenario E2E di browser (termasuk subtitle yang dimuat browser dan transkripsi di bawah login). Backend Rust berbicara dengan worker Python **sungguhan** lewat HTTP dalam test integrasi.
+Berjalan dan teruji: semua fitur v0.2 ditambah transkripsi end-to-end. Impor dari tautan ditambahkan. Total test: 36 unit + 38 integration Rust, 12 Python, 23 Vitest, dan 10 skenario E2E di browser (termasuk subtitle yang dimuat browser, transkripsi di bawah login, dan impor → putar → transkripsi). Backend Rust berbicara dengan worker Python **sungguhan** lewat HTTP dalam test integrasi.
 
-**Yang belum terbukti:** mesin Whisper asli dengan model nyata. Di lingkungan pengembangan model tidak bisa diunduh, jadi pipeline diuji dengan mesin `--fake` (protokol, pembatalan, keamanan, dan UI identik) dan adapter faster-whisper diuji terhadap modul palsu. Yang masih mungkin salah hanya hal yang bergantung pada model: kualitas hasil, kecepatan di perangkat Anda, memori, dan perilaku `vad_filter`. Coba satu video berbicara pendek lebih dulu.
+**Yang belum terbukti (dua hal):** (1) yt-dlp asli terhadap situs sungguhan: alur impor diuji dengan skrip yang meniru CLI yt-dlp, jadi kompatibilitas argumen, format keluaran progres, dan perilaku situs tertentu (termasuk YouTube) belum diverifikasi; (2) mesin Whisper asli dengan model nyata. Di lingkungan pengembangan model tidak bisa diunduh, jadi pipeline diuji dengan mesin `--fake` (protokol, pembatalan, keamanan, dan UI identik) dan adapter faster-whisper diuji terhadap modul palsu. Yang masih mungkin salah hanya hal yang bergantung pada model: kualitas hasil, kecepatan di perangkat Anda, memori, dan perilaku `vad_filter`. Coba satu video berbicara pendek lebih dulu.
 
 Batasan yang disengaja: satu pengguna, rate limit login global, yt-dlp hanya memvalidasi URL awal (opt-in), konversi menggandakan pemakaian disk, metadata media sidecar JSON, transkrip belum bisa diedit, belum ada terjemahan/dubbing (v0.4–v0.5), TeraBox dan proxy HLS tidak dikerjakan.

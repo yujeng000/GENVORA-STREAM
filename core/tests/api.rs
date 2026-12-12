@@ -114,7 +114,7 @@ async fn openapi_documents_every_route() {
     let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../shared/contracts/openapi.yaml")).unwrap();
     for path in [
         "/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/settings", "/api/sources/validate",
-        "/api/sources/resolve", "/api/uploads", "/api/tus", "/api/tus/{id}", "/api/media", "/api/media/{id}",
+        "/api/sources/resolve", "/api/sources/import", "/api/uploads", "/api/tus", "/api/tus/{id}", "/api/media", "/api/media/{id}",
         "/api/media/{id}/stream", "/api/media/{id}/prepare", "/api/media/{id}/transcribe", "/api/media/{id}/transcript",
         "/api/media/{id}/transcript.vtt", "/api/media/{id}/transcript.srt", "/api/jobs", "/api/jobs/{id}", "/api/jobs/{id}/cancel",
         "/api/jobs/{id}/retry", "/api/events",

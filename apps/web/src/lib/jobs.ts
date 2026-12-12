@@ -19,10 +19,24 @@ export const activeCount = (jobs: Job[]): number => jobs.filter(isActiveJob).len
 export const KIND_LABEL: Record<JobKind, string> = {
   prepare_playback: 'Penyiapan pemutaran',
   transcribe: 'Transkripsi',
+  import_url: 'Impor dari tautan',
 };
 
+/** Nama host dari URL (untuk ditampilkan); kosong bila tidak valid. */
+export function hostOf(url: string | null | undefined): string {
+  if (!url) return '';
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+}
+
+/** URL sumber pada job impor. */
+export const importUrlOf = (job: Job): string => (typeof job.params?.url === 'string' ? job.params.url : '');
+
 export function progressLabel(job: Job): string {
-  const verb = job.kind === 'transcribe' ? 'Mentranskripsi' : 'Mengonversi';
+  const verb = job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'import_url' ? 'Mengunduh' : 'Mengonversi';
   switch (job.status) {
     case 'queued':
       return 'Menunggu antrean';

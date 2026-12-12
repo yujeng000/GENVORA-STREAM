@@ -127,8 +127,13 @@ pub async fn ffprobe_available() -> bool {
 }
 
 pub async fn tool_available(name: &str) -> bool {
+    binary_runs(name, "-version").await
+}
+
+/// Apakah `name <arg>` berjalan dan berhasil (yt-dlp memakai --version, ffmpeg memakai -version).
+pub async fn binary_runs(name: &str, arg: &str) -> bool {
     Command::new(name)
-        .arg("-version")
+        .arg(arg)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()

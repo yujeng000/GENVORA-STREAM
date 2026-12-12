@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { PrepareStatus } from '../components/PrepareStatus';
 import { useJobs } from '../hooks/useJobs';
 import { formatBytes, formatDate, formatDuration, resolutionLabel } from '../lib/format';
+import { hostOf } from '../lib/jobs';
 import { api } from '../services/api';
 import type { MediaRecord } from '../types';
 
@@ -51,7 +52,7 @@ export function Library() {
                 {r.display_name}
               </Link>
               <span className="muted">
-                {formatDuration(r.info.duration_secs)} · {resolutionLabel(r.info.video.width, r.info.video.height)} · {formatBytes(r.size_bytes)} · {formatDate(r.created_at)}
+                {formatDuration(r.info.duration_secs)} · {resolutionLabel(r.info.video.width, r.info.video.height)} · {formatBytes(r.size_bytes)} · {formatDate(r.created_at)}{r.source_url ? ` · dari ${hostOf(r.source_url) || 'tautan'}` : ''}
               </span>
               <PrepareStatus rec={r} compact />
             </div>

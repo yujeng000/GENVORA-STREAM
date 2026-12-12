@@ -23,6 +23,10 @@ pub struct Config {
     pub auto_transcribe: bool,
     pub ytdlp_enabled: bool,
     pub ytdlp_bin: String,
+    /// Batas durasi video yang boleh diimpor dari tautan (menit).
+    pub import_max_minutes: u64,
+    /// Resolusi maksimum yang diunduh (tinggi piksel).
+    pub import_max_height: u32,
     /// Hanya untuk pengembangan/test: izinkan URL loopback/privat.
     pub allow_private_urls: bool,
 }
@@ -46,6 +50,8 @@ impl Config {
             auto_transcribe: false,
             ytdlp_enabled: false,
             ytdlp_bin: "yt-dlp".into(),
+            import_max_minutes: 180,
+            import_max_height: 1080,
             allow_private_urls: false,
         }
     }
@@ -97,6 +103,8 @@ impl Config {
         c.auto_transcribe = flag("GENVORA_AUTO_TRANSCRIBE", false);
         c.ytdlp_enabled = flag("GENVORA_YTDLP_ENABLED", false);
         c.ytdlp_bin = get("GENVORA_YTDLP_BIN").unwrap_or_else(|| "yt-dlp".into());
+        c.import_max_minutes = num("GENVORA_IMPORT_MAX_MINUTES")?.unwrap_or(180).clamp(1, 24 * 60);
+        c.import_max_height = num("GENVORA_IMPORT_MAX_HEIGHT")?.unwrap_or(1080).clamp(144, 4320) as u32;
         c.allow_private_urls = flag("GENVORA_ALLOW_PRIVATE_URLS", false);
         Ok(c)
     }

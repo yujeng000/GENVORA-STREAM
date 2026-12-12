@@ -1,6 +1,7 @@
 //! Pekerja latar belakang yang menjalankan job dari antrean.
 use crate::{
     jobs::{Job, JobKind, JobStatus},
+    importer,
     transcode::{self, RunError},
     transcribe,
     SharedState,
@@ -31,6 +32,7 @@ async fn run_job(st: &SharedState, job: Job) {
     let result = match job.kind {
         JobKind::PreparePlayback => transcode::run(st, &job, token).await,
         JobKind::Transcribe => transcribe::run(st, &job, token).await,
+        JobKind::ImportUrl => importer::run(st, &job, token).await,
     };
     let (status, error) = match result {
         Ok(()) => (JobStatus::Succeeded, None),

@@ -63,9 +63,10 @@ pub fn pick_format(info: &Value) -> Result<Resolved, String> {
     Err("Tidak ada format yang dapat diputar langsung di browser (mis. video dan audio terpisah, atau perlu login/DRM).".into())
 }
 
-pub async fn resolve_ytdlp(bin: &str, url: &str) -> Result<Resolved, String> {
+/// Menjalankan `yt-dlp -J` (hanya metadata, tanpa unduhan). Output dibatasi 8 MB dan 45 detik.
+pub async fn fetch_info(bin: &str, url: &str) -> Result<Value, String> {
     let mut cmd = Command::new(bin);
-    cmd.args(["--no-playlist", "--no-warnings", "--skip-download", "--socket-timeout", "10", "-J", "--", url])
+    cmd.args(["--ignore-config", "--no-playlist", "--no-warnings", "--skip-download", "--socket-timeout", "10", "-J", "--", url])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -85,8 +86,11 @@ pub async fn resolve_ytdlp(bin: &str, url: &str) -> Result<Resolved, String> {
     if !status.success() {
         return Err("Sumber ini tidak dapat diekstrak (tidak didukung, privat, atau memerlukan login).".into());
     }
-    let json: Value = serde_json::from_slice(&buf).map_err(|_| "Output yt-dlp tidak valid".to_string())?;
-    pick_format(&json)
+    serde_json::from_slice(&buf).map_err(|_| "Output yt-dlp tidak valid".to_string())
+}
+
+pub async fn resolve_ytdlp(bin: &str, url: &str) -> Result<Resolved, String> {
+    pick_format(&fetch_info(bin, url).await?)
 }
 
 #[cfg(test)]

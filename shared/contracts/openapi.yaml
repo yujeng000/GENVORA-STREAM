@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GenVora-Stream Core API
-  version: 0.3.0
+  version: 0.3.1
   description: >
     Sumber kebenaran kontrak antara web (TypeScript), core (Rust) dan, mulai v0.3, engine AI (Python).
     Tipe TypeScript di-generate dengan `npm run gen:api` (apps/web). Test `openapi_documents_every_route`
@@ -55,6 +55,14 @@ paths:
         '200': { description: Berhasil, content: { application/json: { schema: { $ref: '#/components/schemas/ResolvedSource' } } } }
         '400': { description: URL tidak valid atau diblokir }
         '415': { description: Sumber tidak dapat diekstrak }
+        '501': { description: Fitur tidak diaktifkan }
+  /api/sources/import:
+    post:
+      summary: Impor video dari tautan ke Pustaka lewat yt-dlp (opt-in). Pengguna wajib menyatakan berhak mengunduh.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ImportRequest' } } } }
+      responses:
+        '202': { description: Job impor dibuat (atau job aktif untuk URL yang sama dikembalikan); media_id terisi setelah selesai, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '400': { description: URL tidak valid/diblokir, atau konfirmasi hak tidak diberikan }
         '501': { description: Fitur tidak diaktifkan }
   /api/uploads:
     post:
@@ -173,7 +181,7 @@ components:
     SubtitleMode: { type: string, enum: [off, original, translated, both] }
     PlaybackMode: { type: string, enum: [original, subtitled, dubbed] }
     SourceKind: { type: string, enum: [direct, hls, unknown] }
-    JobKind: { type: string, enum: [prepare_playback, transcribe] }
+    JobKind: { type: string, enum: [prepare_playback, transcribe, import_url] }
     JobStatus: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
     ProcessingOptions:
       type: object
@@ -206,9 +214,10 @@ components:
         reason: { type: [string, 'null'], description: Alasan bila tidak tersedia }
     Features:
       type: object
-      required: [ytdlp, auth_required, transcription]
+      required: [ytdlp, ytdlp_installed, auth_required, transcription]
       properties:
-        ytdlp: { type: boolean }
+        ytdlp: { type: boolean, description: Ekstraksi dan impor yt-dlp diaktifkan di server }
+        ytdlp_installed: { type: boolean, description: Biner yt-dlp ditemukan dan berjalan (hanya dicek bila ytdlp aktif) }
         auth_required: { type: boolean }
         transcription: { $ref: '#/components/schemas/TranscriptionStatus' }
     TranscribeRequest:
@@ -257,6 +266,12 @@ components:
       type: object
       required: [auth_required, authenticated]
       properties: { auth_required: { type: boolean }, authenticated: { type: boolean } }
+    ImportRequest:
+      type: object
+      required: [url, confirm_rights]
+      properties:
+        url: { type: string }
+        confirm_rights: { type: boolean, description: Harus true; pernyataan pengguna bahwa ia berhak mengunduh video ini }
     UrlRequest:
       type: object
       required: [url]
@@ -306,7 +321,7 @@ components:
         audio: { type: array, items: { $ref: '#/components/schemas/AudioStream' } }
     MediaRecord:
       type: object
-      required: [id, display_name, size_bytes, created_at, file_name, info, browser_playable, playback_note, playback_file, transcript]
+      required: [id, display_name, size_bytes, created_at, file_name, info, browser_playable, playback_note, playback_file, transcript, source_url]
       properties:
         id: { type: string, format: uuid }
         display_name: { type: string }
@@ -317,6 +332,7 @@ components:
         browser_playable: { type: boolean, description: Apakah FILE ASLI aman diputar browser }
         playback_note: { type: [string, 'null'] }
         playback_file: { type: [string, 'null'], description: Salinan hasil konversi bila sudah siap }
+        source_url: { type: [string, 'null'], description: Tautan asal bila video diimpor dari URL }
         transcript: { oneOf: [{ $ref: '#/components/schemas/TranscriptInfo' }, { type: 'null' }], description: Ringkasan transkrip bila sudah dibuat }
     Job:
       type: object

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeCount, KIND_LABEL, latestJobFor, needsRefresh, needsTranscriptRefresh, progressLabel, upsertJob } from './jobs';
+import { activeCount, hostOf, importUrlOf, KIND_LABEL, latestJobFor, needsRefresh, needsTranscriptRefresh, progressLabel, upsertJob } from './jobs';
 import type { Job, MediaRecord } from '../types';
 
 const job = (o: Partial<Job>): Job => ({
@@ -33,6 +33,17 @@ describe('jobs', () => {
   it('label menurut jenis job', () => {
     expect(KIND_LABEL.transcribe).toBe('Transkripsi');
     expect(progressLabel(job({ kind: 'transcribe', status: 'running', progress: 0.5 }))).toBe('Mentranskripsi 50%');
+  });
+
+  it('job impor: label, host, dan URL', () => {
+    const j = job({ kind: 'import_url', media_id: null, status: 'running', progress: 0.37, params: { url: 'https://contoh.com/watch?v=1' } });
+    expect(KIND_LABEL.import_url).toBe('Impor dari tautan');
+    expect(progressLabel(j)).toBe('Mengunduh 37%');
+    expect(importUrlOf(j)).toBe('https://contoh.com/watch?v=1');
+    expect(hostOf(importUrlOf(j))).toBe('contoh.com');
+    expect(hostOf('bukan url')).toBe('');
+    expect(hostOf(null)).toBe('');
+    expect(importUrlOf(job({}))).toBe('');
   });
 
   it('needsTranscriptRefresh hanya bila job sukses dan rekaman belum punya transkrip', () => {

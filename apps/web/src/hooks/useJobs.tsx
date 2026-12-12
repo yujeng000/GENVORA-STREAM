@@ -10,6 +10,8 @@ interface Ctx {
   jobFor: (mediaId: string, kind?: JobKind) => Job | undefined;
   prepare: (mediaId: string) => Promise<void>;
   transcribe: (mediaId: string, language: string | null) => Promise<void>;
+  /** Memulai impor dari tautan; mengembalikan job-nya agar progres bisa diikuti. */
+  importUrl: (url: string) => Promise<Job>;
   cancel: (jobId: string) => Promise<void>;
   retry: (jobId: string) => Promise<void>;
 }
@@ -47,12 +49,20 @@ export function JobsProvider({ children }: { children: ReactNode }) {
   const apply = useCallback((j: Job) => setJobs((cur) => upsertJob(cur, j)), []);
   const prepare = useCallback((id: string) => api.prepareMedia(id).then(apply), [apply]);
   const transcribe = useCallback((id: string, language: string | null) => api.transcribe(id, language).then(apply), [apply]);
+  const importUrl = useCallback(
+    (url: string) =>
+      api.importSource(url, true).then((j) => {
+        apply(j);
+        return j;
+      }),
+    [apply],
+  );
   const cancel = useCallback((id: string) => api.cancelJob(id).then(apply), [apply]);
   const retry = useCallback((id: string) => api.retryJob(id).then(apply), [apply]);
 
   const value = useMemo<Ctx>(
-    () => ({ jobs, active: activeCount(jobs), live, jobFor: (m, k) => latestJobFor(jobs, m, k), prepare, transcribe, cancel, retry }),
-    [jobs, live, prepare, transcribe, cancel, retry],
+    () => ({ jobs, active: activeCount(jobs), live, jobFor: (m, k) => latestJobFor(jobs, m, k), prepare, transcribe, importUrl, cancel, retry }),
+    [jobs, live, prepare, transcribe, importUrl, cancel, retry],
   );
   return <JobsContext.Provider value={value}>{children}</JobsContext.Provider>;
 }

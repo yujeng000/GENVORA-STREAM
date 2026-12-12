@@ -2,7 +2,7 @@
 """Test E2E browser (Playwright + Chromium) untuk v0.3.
 
 Fase A (tanpa kata sandi): saklar terjemahan/dubbing, upload tus (termasuk koneksi diputus di tengah),
-konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
+konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, impor dari tautan (yt-dlp palsu), transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
 Fase B (dengan kata sandi): login, sesi bertahan, transkripsi + subtitle di bawah autentikasi, logout.
 Mesin transkripsi yang dipakai adalah worker Python sungguhan dalam mode --fake (tanpa model).
 
@@ -74,9 +74,26 @@ try:
     ffmpeg("-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=14", "-f", "lavfi", "-i", "sine=duration=14",
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-shortest", str(panjang))
 
+    # yt-dlp PALSU: `--version`, `-J` (info), dan unduh (menyalin kecil.mp4 ke path -o). yt-dlp asli tidak diuji di sini.
+    fake = tmp / "fake-yt-dlp"
+    fake.write_text(f"""#!/bin/sh
+mode=download; out=""; prev=""
+for a in "$@"; do
+  [ "$a" = "--version" ] && {{ echo 2099.01.01; exit 0; }}
+  [ "$a" = "-J" ] && mode=info
+  [ "$prev" = "-o" ] && out="$a"
+  prev="$a"
+done
+if [ "$mode" = info ]; then echo '{{"title":"Impor Uji","duration":2}}'; exit 0; fi
+out=$(echo "$out" | sed 's/%(ext)s/mp4/')
+i=0; while [ $i -lt 5 ]; do i=$((i+1)); echo "dl:$((i*100))/500/NA"; sleep 0.15; done
+cp '{mp4}' "$out"
+""")
+    fake.chmod(0o755)
+
     # ===== FASE A =====
     eng = start_engine("a")
-    srv = start_server("a", GENVORA_ALLOW_PRIVATE_URLS="1")
+    srv = start_server("a", GENVORA_ALLOW_PRIVATE_URLS="1", GENVORA_YTDLP_ENABLED="1", GENVORA_YTDLP_BIN=str(fake))
     files = subprocess.Popen([sys.executable, "-m", "http.server", str(FILE_PORT), "--bind", "127.0.0.1", "--directory", str(tmp)],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); procs.append(files)
     time.sleep(0.6)
@@ -133,6 +150,18 @@ try:
         pg.goto(BASE + "/stream"); pg.fill("#url", f"http://127.0.0.1:{FILE_PORT}/kecil.mp4"); pg.click("text=Periksa & putar")
         video_plays(pg)
         print("OK 6  streaming URL langsung")
+
+        # 6b. impor dari tautan -> Pustaka -> bisa diputar dan ditranskripsi seperti video unggahan
+        pg.goto(BASE + "/stream"); pg.fill("#url", f"http://127.0.0.1:{FILE_PORT}/watch?v=impor")
+        btn = pg.locator("button:has-text('Impor ke Pustaka')")
+        assert btn.is_disabled(), "tombol impor harus nonaktif sebelum hak dikonfirmasi"
+        pg.check(".check input"); assert btn.is_enabled()
+        btn.click(); pg.wait_for_selector("text=Buka video", timeout=30000)
+        pg.click("text=Buka video"); video_plays(pg)
+        assert "Impor Uji.mp4" in pg.locator("h1").inner_text()
+        pg.click("button:has-text('Buat transkrip')"); pg.wait_for_selector(".tp-list li", timeout=30000)
+        pg.goto(BASE + "/library"); pg.wait_for_selector("text=Impor Uji.mp4"); assert "dari 127.0.0.1" in pg.locator("li:has-text('Impor Uji.mp4')").inner_text()
+        print("OK 6b impor dari tautan: unduh, putar, transkripsi")
 
         # 7. transkripsi: buat, subtitle muncul di video, klik segmen = lompat, unduh SRT
         pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
