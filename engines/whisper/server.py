@@ -148,6 +148,10 @@ def main(argv=None) -> int:
     p.add_argument("--model-dir", default=None, help="folder cache model (mis. ../../models/whisper)")
     p.add_argument("--device", default="auto", help="auto/cpu/cuda")
     p.add_argument("--compute-type", default="auto", help="auto/int8/float16/...")
+    p.add_argument("--backend", default="faster-whisper", choices=["faster-whisper", "whisper.cpp"])
+    p.add_argument("--whispercpp-bin", default="whisper-cli")
+    p.add_argument("--vad-model", default=None, help="model VAD ggml (opsional, whisper.cpp)")
+    p.add_argument("--threads", type=int, default=None, help="jumlah thread (whisper.cpp)")
     p.add_argument("--fake", action="store_true", help="mesin palsu untuk uji/demo tanpa model")
     p.add_argument("--fake-delay", type=float, default=0.0)
     a = p.parse_args(argv)
@@ -155,6 +159,9 @@ def main(argv=None) -> int:
     if a.fake:
         from transcriber import FakeTranscriber
         t = FakeTranscriber(delay=a.fake_delay)
+    elif a.backend == "whisper.cpp":
+        from transcriber import WhisperCppTranscriber
+        t = WhisperCppTranscriber(a.whispercpp_bin, a.model, a.vad_model, a.threads)
     else:
         from transcriber import FasterWhisperTranscriber
         print(f"[engine] memuat model '{a.model}' (unduhan pertama bisa lama)...", file=sys.stderr)

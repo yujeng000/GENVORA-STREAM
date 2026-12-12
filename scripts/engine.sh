@@ -12,6 +12,14 @@ command -v python3 >/dev/null || { echo "python3 (3.9+) belum terpasang"; exit 1
 if [ "${FAKE:-0}" = "1" ]; then
   exec python3 engines/whisper/server.py --fake --port "$PORT" --audio-root "$STORAGE/audio"
 fi
+if [ "${GENVORA_WHISPER_BACKEND:-faster-whisper}" = "whisper.cpp" ]; then
+  # Biner dan model disiapkan sendiri (lihat engines/whisper/README.md); tidak ada unduhan otomatis.
+  exec python3 engines/whisper/server.py --backend whisper.cpp --port "$PORT" --audio-root "$STORAGE/audio" \
+    --whispercpp-bin "${GENVORA_WHISPERCPP_BIN:-whisper-cli}" \
+    --model "${GENVORA_WHISPERCPP_MODEL:?isi dengan path file model ggml}" \
+    ${GENVORA_WHISPERCPP_VAD_MODEL:+--vad-model "$GENVORA_WHISPERCPP_VAD_MODEL"} \
+    ${GENVORA_WHISPERCPP_THREADS:+--threads "$GENVORA_WHISPERCPP_THREADS"}
+fi
 VENV=engines/whisper/.venv
 if [ ! -d "$VENV" ]; then
   echo "Membuat virtualenv dan memasang faster-whisper (sekali saja)..."

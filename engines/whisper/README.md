@@ -35,3 +35,22 @@ python3 -m unittest discover -s engines/whisper/tests
 - `test_server.py`: protokol, keamanan path, pembatalan, dengan `FakeTranscriber`.
 - `test_adapter.py`: adapter terhadap modul `faster_whisper` **palsu** (memastikan argumen dan pemetaan hasil benar).
 - **Belum ada test otomatis dengan model Whisper sungguhan** (butuh unduhan model). Cobalah sekali secara manual: `./scripts/engine.sh`, unggah video berbicara, klik "Buat transkrip".
+
+## Backend whisper.cpp
+
+Bangun sendiri (folder di luar repo):
+
+    git clone https://github.com/ggml-org/whisper.cpp
+    cd whisper.cpp
+    cmake -B build -DCMAKE_BUILD_TYPE=Release   # GPU AMD: tambahkan -DGGML_VULKAN=1 (butuh paket Vulkan)
+    cmake --build build -j
+    sh ./models/download-ggml-model.sh small     # mengunduh model
+
+Lalu dari folder proyek:
+
+    GENVORA_WHISPER_BACKEND=whisper.cpp \
+    GENVORA_WHISPERCPP_BIN=/path/whisper.cpp/build/bin/whisper-cli \
+    GENVORA_WHISPERCPP_MODEL=/path/whisper.cpp/models/ggml-small.bin \
+    ./scripts/engine.sh
+
+Opsional: GENVORA_WHISPERCPP_VAD_MODEL, GENVORA_WHISPERCPP_THREADS.
