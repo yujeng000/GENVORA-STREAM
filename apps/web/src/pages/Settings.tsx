@@ -1,7 +1,7 @@
 import { Switch } from '../components/Switch';
 import { TrackLanes } from '../components/TrackLanes';
 import { useOptions } from '../hooks/useOptions';
-import { LANGUAGES, SUBTITLE_MODES } from '../lib/options';
+import { LANGUAGES, SOURCE_LANGUAGES, SUBTITLE_MODES } from '../lib/options';
 import type { SubtitleMode } from '../types';
 
 export function Settings() {
@@ -33,8 +33,21 @@ export function Settings() {
         </div>
 
         <div className="field">
+          <label htmlFor="src-lang">
+            <strong>Bahasa sumber</strong>
+          </label>
+          <select id="src-lang" disabled={transOff} value={options.source_language} onChange={(e) => update({ source_language: e.target.value })}>
+            {SOURCE_LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
           <label htmlFor="lang">
-            <strong>Bahasa tujuan</strong>
+            <strong>Bahasa tujuan (default)</strong>
           </label>
           <select id="lang" disabled={transOff} value={options.target_language} onChange={(e) => update({ target_language: e.target.value })}>
             {LANGUAGES.map((l) => (

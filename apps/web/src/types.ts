@@ -21,6 +21,13 @@ export type TranscriptInfo = S['TranscriptInfo'];
 export type Segment = S['Segment'];
 export type TranscriptionStatus = S['TranscriptionStatus'];
 export type JobStatus = S['JobStatus'];
+export type VideoOverrides = S['VideoOverrides'];
+export type VideoSettingsResponse = S['VideoSettingsResponse'];
+export type Translation = S['Translation'];
+export type TranslatedSegment = S['TranslatedSegment'];
+export type TranslationInfo = S['TranslationInfo'];
+export type TranslationStatus = S['TranslationStatus'];
+export type TranslationProviderInfo = S['TranslationProviderInfo'];
 
 /** Dapat diputar browser: file asli kompatibel, atau salinan hasil konversi sudah siap. */
 export const isPlayable = (m: MediaRecord): boolean => m.browser_playable || m.playback_file !== null;

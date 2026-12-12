@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GenVora-Stream Core API
-  version: 0.3.0
+  version: 0.4.0
   description: >
     Sumber kebenaran kontrak antara web (TypeScript), core (Rust) dan, mulai v0.3, engine AI (Python).
     Tipe TypeScript di-generate dengan `npm run gen:api` (apps/web). Test `openapi_documents_every_route`
@@ -144,6 +144,81 @@ paths:
     get:
       summary: Subtitle SRT (unduhan)
       responses: { '200': { description: application/x-subrip, content: { application/x-subrip: { schema: { type: string } } } }, '404': { description: Belum ada } }
+  /api/media/{id}/settings:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      summary: Pengaturan video ini - global, override, dan nilai efektif (v0.4)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/VideoSettingsResponse' } } } }
+        '404': { description: Media tidak ada }
+    put:
+      summary: >
+        Simpan override per video. Hanya field yang diisi yang menimpa global; null/tidak ada = ikuti global.
+        Body kosong ({}) menghapus semua override. Tidak mengubah pengaturan global. Kode bahasa divalidasi ketat.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/VideoOverrides' } } } }
+      responses:
+        '200': { description: Tersimpan, content: { application/json: { schema: { $ref: '#/components/schemas/VideoSettingsResponse' } } } }
+        '400': { description: Kode bahasa tidak valid }
+        '404': { description: Media tidak ada }
+        '422': { description: Nilai enum tidak valid }
+    delete:
+      summary: Hapus semua override (video kembali mengikuti global)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/VideoSettingsResponse' } } } }
+        '404': { description: Media tidak ada }
+  /api/media/{id}/translate:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      summary: >
+        Buat job terjemahan (background) memakai pengaturan efektif video ini. Melanjutkan hasil parsial yang masih berlaku.
+        Bila sudah ada job aktif untuk video ini, job itu dikembalikan.
+      responses:
+        '202': { description: Job dibuat atau job aktif dikembalikan, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '404': { description: Media tidak ada }
+        '409': { description: 'Terjemahan dimatikan (global/per video), transkrip belum ada, bahasa sama/tidak didukung provider, terjemahan sudah lengkap, atau job bahasa lain sedang berjalan' }
+        '501': { description: Provider terjemahan tidak dikonfigurasi }
+  /api/media/{id}/translation:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: lang, in: query, required: false, schema: { type: string }, description: Bahasa tujuan; default = bahasa tujuan efektif video }
+    get:
+      summary: Hasil terjemahan per segmen. 404 bila belum ada atau sudah basi (transkrip berubah)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Translation' } } } }
+        '400': { description: Kode bahasa tidak valid }
+        '404': { description: Belum ada }
+    delete:
+      summary: Hapus terjemahan bahasa ini (dan hentikan job terjemahan yang masih antre/berjalan)
+      responses: { '204': { description: Dihapus }, '400': { description: Kode bahasa tidak valid }, '404': { description: Belum ada } }
+  /api/media/{id}/subtitle.vtt:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: mode, in: query, required: false, schema: { type: string, enum: [original, translated, both] }, description: Default = mode subtitle efektif video (off -> 400) }
+      - { name: lang, in: query, required: false, schema: { type: string }, description: Bahasa terjemahan; default = bahasa tujuan efektif }
+    get:
+      summary: >
+        WebVTT subtitle ganda (v0.4). original = persis seperti transcript.vtt; translated = hanya segmen yang hasilnya ada;
+        both = asli lalu terjemahan (di dalam c.tr), segmen tanpa terjemahan hanya menampilkan teks asli. Timestamp selalu dari transkrip asli.
+      responses:
+        '200': { description: text/vtt, content: { text/vtt: { schema: { type: string } } } }
+        '400': { description: Parameter tidak valid atau subtitle dimatikan }
+        '404': { description: 'Transkrip belum ada, atau mode translated tanpa hasil terjemahan' }
+  /api/media/{id}/subtitle.srt:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: mode, in: query, required: false, schema: { type: string, enum: [original, translated, both] } }
+      - { name: lang, in: query, required: false, schema: { type: string } }
+    get:
+      summary: Unduhan SRT dengan aturan yang sama seperti subtitle.vtt (ekspor bilingual)
+      responses:
+        '200': { description: application/x-subrip, content: { application/x-subrip: { schema: { type: string } } } }
+        '400': { description: Parameter tidak valid atau subtitle dimatikan }
+        '404': { description: 'Transkrip belum ada, atau mode translated tanpa hasil terjemahan' }
+  /api/translation:
+    get:
+      summary: Status provider terjemahan (dikonfigurasi, dapat dijangkau, kemampuan)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TranslationStatus' } } } }
   /api/jobs:
     get:
       summary: Daftar job (200 terbaru)
@@ -173,16 +248,91 @@ components:
     SubtitleMode: { type: string, enum: [off, original, translated, both] }
     PlaybackMode: { type: string, enum: [original, subtitled, dubbed] }
     SourceKind: { type: string, enum: [direct, hls, unknown] }
-    JobKind: { type: string, enum: [prepare_playback, transcribe] }
+    JobKind: { type: string, enum: [prepare_playback, transcribe, translate] }
     JobStatus: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
     ProcessingOptions:
       type: object
-      required: [translation_enabled, dubbing_enabled, subtitle_mode, target_language]
+      required: [translation_enabled, dubbing_enabled, subtitle_mode, target_language, source_language]
       properties:
         translation_enabled: { type: boolean }
         dubbing_enabled: { type: boolean, description: Preferensi pengguna; efektif hanya bila translation_enabled true }
         subtitle_mode: { $ref: '#/components/schemas/SubtitleMode' }
-        target_language: { type: string, description: 'Tag bahasa, mis. id, en, pt-br. Tidak valid -> id' }
+        target_language: { type: string, description: 'Bahasa tujuan default, mis. id, en, pt-br. Tidak valid -> id' }
+        source_language: { type: string, default: auto, description: '"auto" (ikuti bahasa transkrip) atau kode bahasa. Kode tidak valid pada PUT ditolak (400). Berkas lama tanpa field ini = auto.' }
+    VideoOverrides:
+      type: object
+      description: Override per video. null/tidak ada = ikuti pengaturan global. Dubbing sengaja tidak ada (v0.5).
+      properties:
+        translation_enabled: { type: [boolean, 'null'] }
+        source_language: { type: [string, 'null'] }
+        target_language: { type: [string, 'null'] }
+        subtitle_mode: { oneOf: [{ $ref: '#/components/schemas/SubtitleMode' }, { type: 'null' }] }
+    VideoSettingsResponse:
+      type: object
+      required: [global, overrides, effective]
+      properties:
+        global: { $ref: '#/components/schemas/ProcessingOptions' }
+        overrides: { $ref: '#/components/schemas/VideoOverrides' }
+        effective: { $ref: '#/components/schemas/EffectiveOptions' }
+    TranslationProviderInfo:
+      type: object
+      required: [id, name, kind, supports_auto_detect, max_batch_items, max_batch_chars, languages]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [mock, local, remote], description: 'mock = tiruan (BUKAN terjemahan nyata); local = loopback; remote = teks dikirim lewat jaringan' }
+        supports_auto_detect: { type: boolean }
+        max_batch_items: { type: integer }
+        max_batch_chars: { type: integer }
+        languages: { type: array, items: { type: string }, description: Kosong = tidak dibatasi }
+    TranslationStatus:
+      type: object
+      required: [configured, available, provider, reason]
+      properties:
+        configured: { type: boolean }
+        available: { type: boolean }
+        provider: { oneOf: [{ $ref: '#/components/schemas/TranslationProviderInfo' }, { type: 'null' }] }
+        reason: { type: [string, 'null'] }
+    SegmentStatus: { type: string, enum: [pending, ok, failed] }
+    TranslatedSegment:
+      type: object
+      required: [id, video_id, start, end, text, translation, status, error, source_language, target_language, provider]
+      properties:
+        id: { type: integer }
+        video_id: { type: string, format: uuid }
+        start: { type: number, description: Detik, sama dengan transkrip asli }
+        end: { type: number }
+        text: { type: string, description: Teks asli (tidak pernah dihapus) }
+        translation: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/SegmentStatus' }
+        error: { type: [string, 'null'] }
+        source_language: { type: string }
+        target_language: { type: string }
+        provider: { type: string }
+    Translation:
+      type: object
+      required: [schema_version, video_id, source_language, target_language, provider, transcript_fingerprint, created_at, updated_at, segments]
+      properties:
+        schema_version: { type: integer }
+        video_id: { type: string, format: uuid }
+        source_language: { type: string }
+        target_language: { type: string }
+        provider: { type: string }
+        transcript_fingerprint: { type: string, description: Hash isi transkrip sumber; terjemahan hanya berlaku bila transkrip sama persis }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+        segments: { type: array, items: { $ref: '#/components/schemas/TranslatedSegment' } }
+    TranslationInfo:
+      type: object
+      required: [source_language, target_language, provider, segment_count, translated_count, failed_count, updated_at]
+      properties:
+        source_language: { type: string }
+        target_language: { type: string }
+        provider: { type: string }
+        segment_count: { type: integer }
+        translated_count: { type: integer }
+        failed_count: { type: integer }
+        updated_at: { type: integer }
     EffectiveOptions:
       allOf:
         - $ref: '#/components/schemas/ProcessingOptions'
@@ -306,7 +456,7 @@ components:
         audio: { type: array, items: { $ref: '#/components/schemas/AudioStream' } }
     MediaRecord:
       type: object
-      required: [id, display_name, size_bytes, created_at, file_name, info, browser_playable, playback_note, playback_file, transcript]
+      required: [id, display_name, size_bytes, created_at, file_name, info, browser_playable, playback_note, playback_file, transcript, overrides, translations]
       properties:
         id: { type: string, format: uuid }
         display_name: { type: string }
@@ -318,6 +468,8 @@ components:
         playback_note: { type: [string, 'null'] }
         playback_file: { type: [string, 'null'], description: Salinan hasil konversi bila sudah siap }
         transcript: { oneOf: [{ $ref: '#/components/schemas/TranscriptInfo' }, { type: 'null' }], description: Ringkasan transkrip bila sudah dibuat }
+        overrides: { oneOf: [{ $ref: '#/components/schemas/VideoOverrides' }, { type: 'null' }], description: Override pengaturan per video (null = ikuti global) }
+        translations: { type: array, items: { $ref: '#/components/schemas/TranslationInfo' }, description: Ringkasan terjemahan per bahasa tujuan }
     Job:
       type: object
       required: [id, kind, media_id, status, progress, error, params, attempts, created_at, updated_at]

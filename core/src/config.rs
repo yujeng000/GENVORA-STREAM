@@ -1,6 +1,43 @@
 //! Konfigurasi dari environment variable. Lihat `.env.example`.
 use std::{net::SocketAddr, path::PathBuf};
 
+/// Rahasia (mis. API key). `Debug` tidak pernah menampilkan isinya, sehingga aman bila Config dicatat.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(v: impl Into<String>) -> Self {
+        Secret(v.into())
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
+
+/// Konfigurasi terjemahan (v0.4). Provider tidak diisi = terjemahan tidak dikonfigurasi.
+#[derive(Clone, Debug)]
+pub struct TranslationConfig {
+    /// `mock` atau `libretranslate`.
+    pub provider: Option<String>,
+    pub url: Option<String>,
+    pub api_key: Option<Secret>,
+    pub timeout_secs: u64,
+    /// Izinkan provider di host non-loopback (teks transkrip dikirim lewat jaringan).
+    pub allow_remote: bool,
+}
+
+impl Default for TranslationConfig {
+    fn default() -> Self {
+        Self { provider: None, url: None, api_key: None, timeout_secs: 30, allow_remote: false }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub bind: SocketAddr,
@@ -25,6 +62,7 @@ pub struct Config {
     pub ytdlp_bin: String,
     /// Hanya untuk pengembangan/test: izinkan URL loopback/privat.
     pub allow_private_urls: bool,
+    pub translation: TranslationConfig,
 }
 
 impl Config {
@@ -47,6 +85,7 @@ impl Config {
             ytdlp_enabled: false,
             ytdlp_bin: "yt-dlp".into(),
             allow_private_urls: false,
+            translation: TranslationConfig::default(),
         }
     }
 
@@ -98,6 +137,14 @@ impl Config {
         c.ytdlp_enabled = flag("GENVORA_YTDLP_ENABLED", false);
         c.ytdlp_bin = get("GENVORA_YTDLP_BIN").unwrap_or_else(|| "yt-dlp".into());
         c.allow_private_urls = flag("GENVORA_ALLOW_PRIVATE_URLS", false);
+        c.translation = TranslationConfig {
+            provider: get("GENVORA_TRANSLATION_PROVIDER").map(|p| p.trim().to_ascii_lowercase()).filter(|p| p != "off" && p != "none"),
+            url: get("GENVORA_TRANSLATION_URL"),
+            api_key: get("GENVORA_TRANSLATION_API_KEY").map(Secret::new),
+            timeout_secs: num("GENVORA_TRANSLATION_TIMEOUT_SECS")?.unwrap_or(30).clamp(1, 300),
+            allow_remote: flag("GENVORA_TRANSLATION_ALLOW_REMOTE", false),
+        };
+        crate::translation::build_provider(&c.translation)?; // gagal cepat bila konfigurasi salah
         Ok(c)
     }
 }

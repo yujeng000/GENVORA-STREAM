@@ -19,10 +19,11 @@ export const activeCount = (jobs: Job[]): number => jobs.filter(isActiveJob).len
 export const KIND_LABEL: Record<JobKind, string> = {
   prepare_playback: 'Penyiapan pemutaran',
   transcribe: 'Transkripsi',
+  translate: 'Terjemahan',
 };
 
 export function progressLabel(job: Job): string {
-  const verb = job.kind === 'transcribe' ? 'Mentranskripsi' : 'Mengonversi';
+  const verb = job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'translate' ? 'Menerjemahkan' : 'Mengonversi';
   switch (job.status) {
     case 'queued':
       return 'Menunggu antrean';

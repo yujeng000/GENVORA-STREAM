@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Test E2E browser (Playwright + Chromium) untuk v0.3.
+"""Test E2E browser (Playwright + Chromium) untuk v0.4 (mencakup v0.1-v0.3).
 
 Fase A (tanpa kata sandi): saklar terjemahan/dubbing, upload tus (termasuk koneksi diputus di tengah),
 konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
 Fase B (dengan kata sandi): login, sesi bertahan, transkripsi + subtitle di bawah autentikasi, logout.
+Fase C (v0.4, provider terjemahan TIRUAN `mock`): terjemahkan dari UI, subtitle bilingual di video, override per video, bertahan setelah restart.
 Mesin transkripsi yang dipakai adalah worker Python sungguhan dalam mode --fake (tanpa model).
 
 Prasyarat: pip install playwright && playwright install chromium; ffmpeg; `npm run build` di apps/web;
@@ -166,6 +167,88 @@ try:
         assert not errors, errors
         b.close()
     stop(files); stop(srv); stop(eng)
+
+
+    # ===== FASE C: terjemahan v0.4 (provider mock; bukan terjemahan nyata) =====
+    eng = start_engine("c")
+    srv = start_server("c", GENVORA_TRANSLATION_PROVIDER="mock")
+    with sync_playwright() as p:
+        b = p.chromium.launch(); pg = b.new_page()
+        errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
+        pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
+        pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
+        vid = pg.url.rstrip("/").split("/")[-1]
+        pg.wait_for_selector("text=Buat transkrip")
+        assert pg.locator(".tr-panel button:has-text('Terjemahkan')").is_disabled(), "tanpa transkrip tombol terjemah harus nonaktif"
+        pg.click("button:has-text('Buat transkrip')"); pg.wait_for_selector(".tp-list li", timeout=30000)
+        assert cues_loaded(pg) == 5
+
+        # 10. terjemahkan dari UI -> progres/selesai -> subtitle bilingual dimuat browser
+        assert "tiruan" in pg.locator(".tr-panel").inner_text(), "provider mock harus ditandai tiruan"
+        pg.click(".tr-panel button:has-text('Terjemahkan')")
+        pg.wait_for_selector(".tr-result", timeout=30000)
+        assert "5 dari 5 segmen diterjemahkan ke Indonesia" in pg.locator(".tr-result").inner_text()
+        pg.wait_for_selector(".tp-list .tr-line", timeout=10000)
+        pg.wait_for_function("document.querySelector('video').textTracks[0]?.label.includes('+')", timeout=15000)
+        texts = pg.evaluate("""() => { const t = document.querySelector('video').textTracks[0]; t.mode = 'hidden';
+            return Array.from(t.cues).map(c => c.text); }""")
+        assert len(texts) == 5 and texts[0].startswith("Segmen uji 1") and "[id] Segmen uji 1" in texts[0], texts
+        starts = pg.evaluate("Array.from(document.querySelector('video').textTracks[0].cues).map(c => c.startTime)")
+        assert starts == [0, 3, 6, 9, 12], starts
+        print("OK 10 terjemahkan dari UI, subtitle bilingual dengan timestamp asli")
+
+        # 11. empat mode subtitle lewat override per video
+        def mode(label, expect_cues, expect_in=None, absent=None):
+            pg.select_option("#tr-mode", label); pg.wait_for_timeout(600)
+            if expect_cues == 0:
+                assert pg.locator("track").count() == 0, "tanpa subtitle: tidak boleh ada track"; return
+            n = cues_loaded(pg); assert n == expect_cues, n
+            t = pg.evaluate("Array.from(document.querySelector('video').textTracks[0].cues).map(c => c.text).join('|')")
+            if expect_in: assert expect_in in t, t
+            if absent: assert absent not in t, t
+        mode("original", 5, "Segmen uji 1", "[id]")
+        mode("translated", 5, "[id] Segmen uji 1", "Segmen uji 1\n")
+        mode("both", 5, "[id] Segmen uji 1")
+        mode("off", 0)
+        pg.select_option("#tr-mode", "__follow__"); pg.wait_for_timeout(500)
+        g = pg.request.get(BASE + "/api/settings").json()["options"]
+        assert g["subtitle_mode"] == "both" and g["target_language"] == "id", "override video tidak boleh mengubah global"
+        print("OK 11 asli / terjemahan / bilingual / tanpa subtitle; global tidak berubah")
+
+        # 12. translation OFF per video: subtitle asli tetap ada, tombol nonaktif, tidak ada job baru
+        jobs_before = len(pg.request.get(BASE + "/api/jobs").json()["items"])
+        pg.select_option("#tr-enabled", "off"); pg.wait_for_timeout(600)
+        assert cues_loaded(pg) == 5
+        t = pg.evaluate("Array.from(document.querySelector('video').textTracks[0].cues).map(c => c.text).join('|')")
+        assert "[id]" not in t and "Segmen uji 1" in t, t
+        assert pg.locator(".tr-panel button:has-text('Terjemahkan')").is_disabled()
+        eff = pg.request.get(BASE + f"/api/media/{vid}/settings").json()["effective"]
+        assert eff["translation_enabled"] is False
+        assert pg.request.post(BASE + f"/api/media/{vid}/translate").status == 409
+        assert len(pg.request.get(BASE + "/api/jobs").json()["items"]) == jobs_before, "OFF tidak boleh membuat job"
+        pg.select_option("#tr-enabled", "__follow__"); pg.wait_for_timeout(400)
+        print("OK 12 translation OFF per video: subtitle asli tetap, tanpa job")
+
+        # 13. target English khusus video ini + bertahan setelah reload dan restart backend
+        pg.select_option("#tr-target", "en"); pg.wait_for_timeout(600)
+        pg.reload(); pg.wait_for_selector("#tr-target")
+        assert pg.locator("#tr-target").input_value() == "en"
+        assert pg.request.get(BASE + "/api/settings").json()["options"]["target_language"] == "id"
+        b.close()
+    stop(srv)
+    srv = start_server("c", GENVORA_TRANSLATION_PROVIDER="mock")
+    with sync_playwright() as p:
+        b = p.chromium.launch(); pg = b.new_page()
+        pg.goto(BASE + f"/watch/{vid}"); pg.wait_for_selector("#tr-target")
+        assert pg.locator("#tr-target").input_value() == "en", "override harus bertahan setelah restart"
+        pg.select_option("#tr-target", "__follow__"); pg.wait_for_timeout(500)
+        pg.wait_for_selector(".tr-result"); assert "Indonesia" in pg.locator(".tr-result").inner_text(), "hasil terjemahan dimuat kembali setelah restart"
+        cues_loaded(pg)
+        print("OK 13 override dan hasil terjemahan bertahan setelah reload dan restart")
+        assert not errors, errors
+        b.close()
+    stop(srv); stop(eng)
 
     # ===== FASE B: autentikasi =====
     eng = start_engine("b")

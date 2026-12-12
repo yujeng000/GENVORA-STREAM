@@ -22,12 +22,23 @@ pub enum PlaybackMode {
     Dubbed,
 }
 
+/// Nilai khusus bahasa sumber: biarkan transkrip/provider yang menentukan.
+pub const AUTO: &str = "auto";
+
+fn auto_language() -> String {
+    AUTO.into()
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ProcessingOptions {
     pub translation_enabled: bool,
     pub dubbing_enabled: bool,
     pub subtitle_mode: SubtitleMode,
+    /// Bahasa tujuan default (v0.4: juga dipakai sebagai default per video).
     pub target_language: String,
+    /// Bahasa sumber terjemahan: `auto` (ikuti bahasa transkrip) atau kode bahasa. Berkas lama tanpa field ini = `auto`.
+    #[serde(default = "auto_language")]
+    pub source_language: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -44,6 +55,7 @@ impl Default for ProcessingOptions {
             dubbing_enabled: false,
             subtitle_mode: SubtitleMode::Both,
             target_language: "id".into(),
+            source_language: AUTO.into(),
         }
     }
 }
@@ -62,7 +74,39 @@ impl ProcessingOptions {
         if !valid_language(&self.target_language) {
             self.target_language = "id".into();
         }
+        self.source_language = self.source_language.trim().to_ascii_lowercase();
+        if self.source_language != AUTO && !valid_language(&self.source_language) {
+            self.source_language = AUTO.into();
+        }
         self
+    }
+
+    /// Validasi ketat untuk field yang baru di v0.4 (bahasa sumber): kode tidak valid ditolak, bukan diubah diam-diam.
+    pub fn validate_source(&self) -> Result<(), String> {
+        let s = self.source_language.trim().to_ascii_lowercase();
+        if s == AUTO || valid_language(&s) {
+            Ok(())
+        } else {
+            Err("Kode bahasa sumber tidak valid (gunakan \"auto\" atau kode seperti en, ja, pt-br)".into())
+        }
+    }
+
+    /// Terapkan override per video di atas pengaturan global. Hanya field yang diisi yang menimpa.
+    pub fn with_overrides(&self, ov: &VideoOverrides) -> ProcessingOptions {
+        let mut o = self.clone();
+        if let Some(v) = ov.translation_enabled {
+            o.translation_enabled = v;
+        }
+        if let Some(v) = &ov.source_language {
+            o.source_language = v.clone();
+        }
+        if let Some(v) = &ov.target_language {
+            o.target_language = v.clone();
+        }
+        if let Some(v) = ov.subtitle_mode {
+            o.subtitle_mode = v;
+        }
+        o
     }
 
     /// Nilai yang dipakai pipeline: dubbing butuh terjemahan, dan subtitle
@@ -83,6 +127,45 @@ impl ProcessingOptions {
             PlaybackMode::Original
         };
         EffectiveOptions { options: o, playback_mode }
+    }
+}
+
+/// Override per video (v0.4). `None` = ikuti pengaturan global. Disimpan di metadata media.
+/// Dubbing sengaja tidak ada di sini (v0.5).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct VideoOverrides {
+    #[serde(default)]
+    pub translation_enabled: Option<bool>,
+    #[serde(default)]
+    pub source_language: Option<String>,
+    #[serde(default)]
+    pub target_language: Option<String>,
+    #[serde(default)]
+    pub subtitle_mode: Option<SubtitleMode>,
+}
+
+impl VideoOverrides {
+    pub fn is_empty(&self) -> bool {
+        *self == VideoOverrides::default()
+    }
+
+    /// Validasi ketat + normalisasi (huruf kecil). Kode bahasa tidak valid -> error, tidak diam-diam diganti.
+    pub fn validated(mut self) -> Result<Self, String> {
+        if let Some(s) = self.source_language.take() {
+            let s = s.trim().to_ascii_lowercase();
+            if s != AUTO && !valid_language(&s) {
+                return Err("Kode bahasa sumber tidak valid (gunakan \"auto\" atau kode seperti en, ja, pt-br)".into());
+            }
+            self.source_language = Some(s);
+        }
+        if let Some(t) = self.target_language.take() {
+            let t = t.trim().to_ascii_lowercase();
+            if t == AUTO || !valid_language(&t) {
+                return Err("Kode bahasa tujuan tidak valid (contoh: id, en, pt-br)".into());
+            }
+            self.target_language = Some(t);
+        }
+        Ok(self)
     }
 }
 
@@ -118,5 +201,44 @@ mod tests {
         assert_eq!(mk("pt-BR").target_language, "pt-br");
         assert_eq!(mk("../etc").target_language, "id");
         assert_eq!(mk("").target_language, "id");
+    }
+
+    #[test]
+    fn source_language_defaults_to_auto_for_old_settings_files() {
+        let old = r#"{"translation_enabled":true,"dubbing_enabled":false,"subtitle_mode":"both","target_language":"id"}"#;
+        let o: ProcessingOptions = serde_json::from_str(old).unwrap();
+        assert_eq!(o.source_language, "auto");
+        let mk = |l: &str| ProcessingOptions { source_language: l.into(), ..Default::default() };
+        assert_eq!(mk(" EN ").sanitized().source_language, "en");
+        assert_eq!(mk("../x").sanitized().source_language, "auto");
+        assert!(mk("../x").validate_source().is_err());
+        assert!(mk("auto").validate_source().is_ok() && mk("pt-br").validate_source().is_ok());
+    }
+
+    #[test]
+    fn overrides_only_replace_fields_that_are_set_and_never_touch_global() {
+        let global = ProcessingOptions::default(); // ON, auto, id, both
+        let b = VideoOverrides { target_language: Some("en".into()), ..Default::default() };
+        let eff = global.with_overrides(&b);
+        assert_eq!((eff.target_language.as_str(), eff.translation_enabled, eff.source_language.as_str()), ("en", true, "auto"));
+        assert_eq!(global.target_language, "id", "global tidak berubah");
+        let c = VideoOverrides { translation_enabled: Some(false), ..Default::default() };
+        let eff = global.with_overrides(&c).effective();
+        assert!(!eff.options.translation_enabled);
+        assert_eq!(eff.options.subtitle_mode, SubtitleMode::Original, "translation OFF -> subtitle terjemahan tidak efektif");
+        assert_eq!(global.with_overrides(&VideoOverrides::default()), global);
+    }
+
+    #[test]
+    fn override_validation_is_strict() {
+        let ok = VideoOverrides { source_language: Some(" JA ".into()), target_language: Some("PT-BR".into()), ..Default::default() }.validated().unwrap();
+        assert_eq!((ok.source_language.as_deref(), ok.target_language.as_deref()), (Some("ja"), Some("pt-br")));
+        for bad in ["../x", "", "e", "auto", "en us"] {
+            let o = VideoOverrides { target_language: Some(bad.into()), ..Default::default() };
+            assert!(o.validated().is_err(), "target harus ditolak: {bad:?}");
+        }
+        let o = VideoOverrides { source_language: Some("../x".into()), ..Default::default() };
+        assert!(o.validated().is_err());
+        assert!(VideoOverrides { source_language: Some("auto".into()), ..Default::default() }.validated().is_ok());
     }
 }

@@ -1,6 +1,6 @@
 # Keputusan Arsitektur (ADR ringkas)
 
-Status: **revisi 1, diperbarui saat v0.3**. Boleh diubah, tetapi ubah di sini dan di README sekaligus.
+Status: **revisi 1, diperbarui saat v0.4**. Boleh diubah, tetapi ubah di sini dan di README sekaligus.
 
 | # | Keputusan | Alasan | Ditinjau ulang |
 |---|---|---|---|
@@ -28,3 +28,12 @@ Status: **revisi 1, diperbarui saat v0.3**. Boleh diubah, tetapi ubah di sini da
 | 22 | Transkrip disimpan sebagai JSON di `storage/subtitles/<id>/`; ringkasannya ada di `MediaRecord.transcript`; SRT/VTT dibuat saat diminta | Satu sumber kebenaran, tanpa berkas turunan yang bisa tidak sinkron | Simpan hasil edit pengguna terpisah dari keluaran mesin |
 | 23 | Transkripsi bukan bagian dari saklar terjemahan/dubbing: dijalankan saat diminta (atau otomatis hanya bila `GENVORA_AUTO_TRANSCRIBE=1` **dan** subtitle tidak "off") | Mahal di CPU; pengguna yang memutuskan. Saklar tetap menentukan apa yang ditampilkan | - |
 | 24 | Parameter job disimpan di kolom `params` (JSON) lewat migrasi 0002 | Retry harus memakai bahasa yang sama; migrasi berversi terbukti dipakai | - |
+| 25 | v0.4: provider terjemahan = trait Rust `TranslationProvider` + `TranslationEngine` pembungkus (timeout, batas, validasi hasil per segmen). Provider: `mock` (tiruan) dan `libretranslate` (http, loopback default) | Engine tidak terikat satu provider; tidak ada layanan berbayar yang dipakai tanpa persetujuan; tanpa dependensi HTTP/TLS baru | Provider cloud/HTTPS setelah keputusan biaya + privasi |
+| 26 | Terjemahan disimpan di `storage/subtitles/<id>/translation.<lang>.json` + ringkasan `translations` di `meta.json`; **tanpa migrasi DB baru** (job memakai tabel `jobs` yang ada, kind `translate`) | Konsisten dengan DECISIONS #5 dan #22 | Pindah ke SQLite bila perlu pencarian lintas video |
+| 27 | Terjemahan hanya berlaku bila `transcript_fingerprint` (SHA-256 isi transkrip) + bahasa sumber/tujuan + provider sama; selain itu dianggap basi (404, tidak dipakai di subtitle) | Cache tidak boleh memakai hasil dari bahasa/versi transkrip lain | - |
+| 28 | Override per video = `meta.json -> overrides` (translation_enabled, source_language, target_language, subtitle_mode; null = ikuti global). Dubbing sengaja tidak ada. Nilai efektif dihitung backend (`with_overrides().effective()`), dicerminkan di TS | Mewarisi DECISIONS #8; global tidak pernah diubah oleh override | Dubbing per video di v0.5 |
+| 29 | Validasi bahasa: target global tetap diperbaiki diam-diam ke `id` (perilaku v0.3 dipertahankan); `source_language` global dan semua override ditolak 400 bila tidak valid | Tidak merusak kontrak lama, field baru ketat | - |
+| 30 | Job terjemahan dilanjutkan, bukan diulang: segmen `ok` tidak dikirim ulang; kegagalan per segmen dicatat; job `failed` bila ada segmen gagal tetapi hasil valid tersimpan; berhenti setelah 3 kegagalan provider berturut-turut | Hemat biaya/kuota provider; retry murah | - |
+| 31 | Subtitle ganda: `GET /api/media/:id/subtitle.{vtt,srt}?mode=original|translated|both&lang=`; `translated` hanya berisi segmen yang punya hasil; `both` menampilkan teks asli saja untuk segmen tanpa hasil; terjemahan di VTT dibungkus `<c.tr>`. Route v0.3 `transcript.{vtt,srt}` tidak diubah | Timestamp selalu dari transkrip asli | - |
+| 32 | Terjemahan tidak otomatis setelah transkripsi (tidak ada `AUTO_TRANSLATE`) | Mengirim transkrip ke provider harus keputusan pengguna | Tambahkan opt-in bila diminta |
+

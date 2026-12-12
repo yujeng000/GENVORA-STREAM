@@ -2,7 +2,7 @@
 use crate::{
     jobs::{Job, JobKind, JobStatus},
     transcode::{self, RunError},
-    transcribe,
+    transcribe, translate,
     SharedState,
 };
 use std::time::Duration;
@@ -31,6 +31,7 @@ async fn run_job(st: &SharedState, job: Job) {
     let result = match job.kind {
         JobKind::PreparePlayback => transcode::run(st, &job, token).await,
         JobKind::Transcribe => transcribe::run(st, &job, token).await,
+        JobKind::Translate => translate::run(st, &job, token).await,
     };
     let (status, error) = match result {
         Ok(()) => (JobStatus::Succeeded, None),

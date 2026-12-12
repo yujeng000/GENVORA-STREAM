@@ -140,3 +140,79 @@ async fn job_params_survive_cancel_and_retry() {
     assert_ne!(other.id, j.id);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn retry_is_rejected_while_another_job_of_the_same_kind_and_media_is_active() {
+    use genvora_core::error::ApiError;
+    let (m, dir) = manager();
+    let media = Uuid::new_v4();
+
+    // job lama gagal, lalu job baru yang sama masuk antrean: retry job lama harus 409,
+    // bukan mengantrekan dua job yang sama (dedupe enqueue tidak boleh dilewati retry).
+    let old = m.enqueue(JobKind::Translate, Some(media)).await.unwrap();
+    m.finish(old.id, JobStatus::Failed, Some("provider mati".into())).await.unwrap();
+    let active = m.enqueue(JobKind::Translate, Some(media)).await.unwrap();
+    assert_ne!(old.id, active.id);
+    assert!(matches!(m.retry(old.id).await, Err(ApiError::Conflict(_))), "retry saat job sama aktif harus konflik");
+    assert_eq!(m.get(old.id).await.unwrap().unwrap().status, JobStatus::Failed, "job lama tidak berubah");
+
+    // jenis lain untuk media yang sama tidak menghalangi; setelah job aktif selesai, retry boleh.
+    m.finish(active.id, JobStatus::Succeeded, None).await.unwrap();
+    let _other = m.enqueue(JobKind::Transcribe, Some(media)).await.unwrap();
+    assert_eq!(m.retry(old.id).await.unwrap().status, JobStatus::Queued);
+
+    // job tanpa media: NULL juga harus dianggap sama oleh dedupe retry.
+    let a = m.enqueue(JobKind::PreparePlayback, None).await.unwrap();
+    m.cancel(a.id).await.unwrap();
+    let b = m.enqueue(JobKind::PreparePlayback, None).await.unwrap();
+    assert_ne!(a.id, b.id);
+    assert!(matches!(m.retry(a.id).await, Err(ApiError::Conflict(_))), "job tanpa media yang sama juga tidak boleh ganda");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn unknown_job_kinds_from_another_version_are_skipped_and_left_untouched() {
+    let dir = std::env::temp_dir().join(format!("genvora-jobs-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Db::open(&dir.join("t.db")).unwrap();
+    let m = JobManager::new(db.clone());
+    let media = Uuid::new_v4();
+    let (queued, running) = (Uuid::new_v4(), Uuid::new_v4());
+
+    // Baris asing seperti dari cabang/versi lain (kind yang belum dikenal v0.4),
+    // satu antre paling tua dan satu tertahan "running".
+    let (q, r, med) = (queued.to_string(), running.to_string(), media.to_string());
+    db.call(move |c| {
+        c.execute(
+            "INSERT INTO jobs (id, kind, media_id, status, progress, attempts, created_at, updated_at) VALUES \
+             (?1, 'dub', ?3, 'queued', 0, 0, 1, 1), (?2, 'dub', ?3, 'running', 0.5, 1, 2, 2)",
+            rusqlite::params![q, r, med],
+        )
+    })
+    .await
+    .unwrap();
+
+    m.recover().await.unwrap(); // tidak boleh mengantrekan ulang job asing yang "running"
+    let known = m.enqueue(JobKind::Translate, Some(media)).await.unwrap();
+    let list = m.list(10).await.unwrap();
+    assert_eq!(list.len(), 1, "daftar job tidak gagal dan hanya berisi job yang dikenal");
+    assert_eq!(list[0].id, known.id);
+    assert!(m.get(queued).await.unwrap().is_none());
+    assert!(m.retry(queued).await.is_err());
+    assert!(m.cancel(queued).await.is_err());
+    // worker mengambil job yang dikenal, bukan baris asing yang lebih tua
+    assert_eq!(m.claim_next().await.unwrap().unwrap().id, known.id);
+    assert!(m.claim_next().await.unwrap().is_none());
+
+    // data asing utuh persis seperti semula
+    let rows: Vec<(String, String)> = db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT kind, status FROM jobs WHERE kind='dub' ORDER BY created_at")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![("dub".to_string(), "queued".to_string()), ("dub".to_string(), "running".to_string())]);
+    let _ = std::fs::remove_dir_all(dir);
+}
