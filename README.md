@@ -3,8 +3,8 @@
 
 **Konsep:** AI Video Streaming, Translation & Dubbing Platform
 **Target aplikasi:** Web-only
-**Status repository:** Private selama pengembangan
-**Lisensi:** Belum ditentukan; keputusan diambil menjelang rilis publik. Jangan menambahkan berkas LICENSE dulu.
+**Status repository:** Publik di GitHub
+**Lisensi:** MIT untuk kode proyek (lihat berkas `LICENSE`). Lisensi komponen pihak ketiga (FFmpeg, model Whisper, model TTS) masih perlu diperiksa sebelum rilis.
 **Versi saat ini:** v0.3.1 (Speech Recognition + Impor dari tautan) sudah berjalan. Lihat bagian [Status](#status-v031), terutama catatan bahwa **mesin Whisper asli dan yt-dlp asli belum diuji otomatis**.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
@@ -27,6 +27,17 @@ Transkripsi membutuhkan mesin lokal yang dijalankan terpisah:
 ./scripts/engine.sh          # terminal ke-2: mesin asli (pertama kali memasang faster-whisper dan mengunduh model ~460 MB)
 FAKE=1 ./scripts/engine.sh   # atau mesin palsu untuk mencoba alurnya tanpa model
 ```
+
+Alternatif **whisper.cpp** (biner dan model disiapkan sendiri, tanpa unduhan otomatis):
+
+```bash
+GENVORA_WHISPER_BACKEND=whisper.cpp \
+GENVORA_WHISPERCPP_BIN=/path/whisper.cpp/build/bin/whisper-cli \
+GENVORA_WHISPERCPP_MODEL=/path/whisper.cpp/models/ggml-large-v3-turbo.bin \
+./scripts/engine.sh
+```
+
+Langkah lengkap ada di `engines/whisper/README.md`.
 
 Backend membaca environment variable (bukan berkas `.env` otomatis): `set -a; source .env; set +a` sebelum `cargo run`, atau ekspor langsung. Contoh dengan kata sandi:
 
@@ -175,7 +186,7 @@ Rust + Axum, **satu crate** `core/` (modular monolith). Modul sebagai file/modul
 | Provider Manager | Pilihan provider, health check, fallback | v0.4 |
 
 ### AI dan Media Engines (Python)
-Berjalan sebagai **worker HTTP lokal** (hanya loopback) yang dipanggil Job Manager. Yang sudah ada: **`engines/whisper`** (v0.3), worker stdlib Python yang membungkus faster-whisper dengan protokol NDJSON (progres, hasil, pembatalan dengan menutup koneksi); lihat `engines/whisper/README.md`. Translation, TTS, Dubbing, dan Audio Sync menyusul (v0.4–v0.5). Audio sementara diekstrak oleh FFmpeg di sisi Rust ke `storage/audio/<id>/` lalu **dihapus setelah job selesai** (hemat disk).
+Berjalan sebagai **worker HTTP lokal** (hanya loopback) yang dipanggil Job Manager. Yang sudah ada: **`engines/whisper`** (v0.3), worker stdlib Python yang membungkus faster-whisper atau whisper.cpp (`whisper-cli`) dengan protokol NDJSON (progres, hasil, pembatalan dengan menutup koneksi); lihat `engines/whisper/README.md`. Translation, TTS, Dubbing, dan Audio Sync menyusul (v0.4–v0.5). Audio sementara diekstrak oleh FFmpeg di sisi Rust ke `storage/audio/<id>/` lalu **dihapus setelah job selesai** (hemat disk).
 
 ### Providers
 Adapter terpisah: video, TeraBox, translation, TTS.
@@ -191,7 +202,7 @@ Adapter terpisah: video, TeraBox, translation, TTS.
 | Player | HTML5 Video, HLS.js |
 | Core backend | Rust, Axum, Tokio |
 | AI integration | Python (worker HTTP lokal) |
-| Speech recognition | faster-whisper (whisper.cpp tetap alternatif yang dievaluasi) |
+| Speech recognition | faster-whisper (bawaan) atau whisper.cpp (`GENVORA_WHISPER_BACKEND=whisper.cpp`) |
 | Media processing | FFmpeg, FFprobe |
 | Extraction | yt-dlp dan adapter khusus |
 | Penyimpanan | Filesystem + sidecar `meta.json` (media); SQLite (job, sesi) |
@@ -258,7 +269,7 @@ Keterbatasan yang perlu Anda ketahui:
 - Perlindungan CSRF mengandalkan SameSite=Strict (tanpa token CSRF terpisah).
 
 Aturan berlanjut:
-- Repository GitHub private selama pengembangan; API key dan token hanya di server, tidak pernah ke frontend.
+- Repository GitHub bersifat publik: jangan pernah commit `.env`, `storage/`, atau kunci apa pun; API key dan token hanya di server, tidak pernah ke frontend.
 - Batasi durasi dan jumlah pekerjaan (saat Job Manager ada).
 - Saat server benar-benar mengambil URL (belum ada): pin IP hasil resolve ke koneksi (anti DNS rebinding) dan batasi redirect.
 - Jangan memproses konten yang tidak Anda berhak akses; jangan melewati DRM atau autentikasi.
@@ -298,7 +309,7 @@ TTS provider interface, audio terjemahan, sinkronisasi (dengan batas time-stretc
 Provider fallback, queue dan retry, history lanjutan, cache, logging dan monitoring.
 
 ### v0.7–v1.0: Stabilization
-Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, keputusan lisensi (termasuk lisensi FFmpeg, model Whisper, dan model TTS) serta kemungkinan rilis publik.
+Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, pemeriksaan lisensi komponen pihak ketiga (FFmpeg, model Whisper, dan model TTS) serta kemungkinan rilis publik.
 
 ## 13. Kriteria Selesai
 
@@ -340,7 +351,7 @@ Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, ke
 | 5 | Kegagalan jelas dan bisa diulang: mesin mati, folder audio berbeda, tanpa audio | `engine_down_fails_job…`, `mismatched_audio_root_is_detected`, `request_validation` |
 | 6 | Mesin hanya loopback; path audio terkurung | `only_loopback_engines_are_accepted`, `test_rejects_paths_outside_audio_root`, `test_refuses_non_loopback_bind` |
 | 7 | Transkripsi di bawah autentikasi | `smoke.py` #9 |
-| 8 | **Mesin Whisper asli bekerja dengan model nyata** | **Belum teruji otomatis** (model tidak dapat diunduh di lingkungan pengembangan). Adapter diuji terhadap stub (`test_adapter.py`); uji manual: `./scripts/engine.sh` |
+| 8 | **Mesin Whisper asli bekerja dengan model nyata** | **Belum teruji otomatis** (model tidak dapat diunduh di lingkungan pengembangan). Adapter diuji terhadap stub (`test_adapter.py`); uji manual: `./scripts/engine.sh`. Backend whisper.cpp dengan model `large-v3-turbo` sudah dicoba manual oleh pemilik (transkrip muncul); kualitas dan kecepatan belum diukur |
 
 ### v0.2 (selesai)
 
@@ -357,7 +368,7 @@ Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, ke
 
 ## 14. Keputusan yang Belum Dikunci
 
-- Lisensi final (termasuk lisensi FFmpeg LGPL/GPL, model Whisper, model TTS).
+- Lisensi komponen pihak ketiga (FFmpeg LGPL/GPL, model Whisper, model TTS). Lisensi kode proyek sudah MIT.
 - Batas upload default (kini 2048 MB, dapat dikonfigurasi).
 - Provider translation dan TTS: setelah evaluasi biaya, kualitas, lisensi.
 - TeraBox: tidak dikerjakan sampai ada metode akses sah dan stabil.
