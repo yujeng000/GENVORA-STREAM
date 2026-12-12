@@ -5,7 +5,7 @@
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
 **Lisensi:** MIT untuk kode proyek (lihat berkas `LICENSE`). Lisensi komponen pihak ketiga (FFmpeg, model Whisper, model TTS) masih perlu diperiksa sebelum rilis.
-**Versi saat ini:** v0.3.1 (Speech Recognition + Impor dari tautan) sudah berjalan. Lihat bagian [Status](#status-v031), terutama catatan bahwa **mesin Whisper asli dan yt-dlp asli belum diuji otomatis**.
+**Versi saat ini:** v0.4 (Translation) sudah berjalan. Lihat bagian [Status](#status-v04), terutama catatan bahwa **terjemahan nyata belum diuji** (hanya provider tiruan dan server LibreTranslate tiruan) dan mesin Whisper asli belum diuji otomatis.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -18,7 +18,14 @@ Prasyarat: Rust 1.75+, Node.js 20+, FFmpeg (butuh `ffprobe` di PATH), dan Python
 ```bash
 cp .env.example .env            # opsional, semua nilai punya default aman
 ./scripts/dev.sh                # backend :8080 + web :5173, buka http://localhost:5173
-./scripts/test.sh               # test Rust + web;  E2E=1 ./scripts/test.sh  menambah test browser
+./scripts/test.sh               # test Rust + Python + web;  E2E=1 ./scripts/test.sh  menambah test browser
+```
+
+Terjemahan (v0.4) butuh provider yang dipilih sendiri; tanpa konfigurasi fitur ini mati dan tidak ada data yang dikirim:
+
+```bash
+GENVORA_TRANSLATION_PROVIDER=mock ./scripts/dev.sh          # TIRUAN, hanya untuk mencoba alurnya
+GENVORA_TRANSLATION_PROVIDER=libretranslate GENVORA_TRANSLATION_URL=http://127.0.0.1:5000 ./scripts/dev.sh   # lihat providers/translation/README.md
 ```
 
 Transkripsi membutuhkan mesin lokal yang dijalankan terpisah:
@@ -150,14 +157,14 @@ Ekspor SRT/VTT dan ekspor video hasil proses adalah **fitur**, bukan mode pemuta
 - Subtitle "terjemahan" dan "asli + terjemahan" tidak tersedia saat terjemahan mati (efektifnya jatuh ke "asli saja").
 - Pengaturan disimpan di server (`storage/settings.json`) dan dinormalisasi oleh backend; UI hanya mencerminkan aturan yang sama (diuji di kedua sisi).
 - API: `GET/PUT /api/settings` mengembalikan `options` (preferensi) dan `effective` (nilai yang dipakai pipeline, termasuk `playback_mode`).
-- Roadmap: override per video (v0.4), dan job AI hanya dibuat untuk tahap yang efektif aktif.
+- **Override per video (v0.4):** `GET/PUT/DELETE /api/media/:id/settings`. Hanya field yang diisi (terjemahan, bahasa sumber/tujuan, mode subtitle) yang menimpa global; `null` = ikuti global. Global tidak pernah berubah oleh override. Job terjemahan hanya dibuat bila terjemahan efektif aktif untuk video itu.
 
-> v0.2 belum memiliki mesin terjemahan/dubbing. Saklar dan kontraknya sudah final sehingga v0.4/v0.5 tinggal mengikuti.
+> Mesin terjemahan ada sejak v0.4; dubbing baru di v0.5 (saklarnya sudah tersimpan).
 
 ## 6. Rancangan UI Web
 
 Halaman v0.1: **Beranda**, **Streaming online**, **Unggah video**, **Pustaka** (riwayat), **Pemutar** (`/watch/:id`), **Pengaturan**.
-Halaman **Subtitle** (v0.3) mendaftar semua video dengan status transkripnya; di halaman **Pemutar** ada panel transkrip (klik segmen untuk melompat, subtitle tampil di video sesuai mode di Pengaturan). Menyusul: **Terjemahan** (v0.4), **Dubbing** (v0.5), **Provider** (v0.6).
+Halaman **Subtitle** (v0.3) mendaftar semua video dengan status transkripnya; di halaman **Pemutar** ada panel transkrip (klik segmen untuk melompat, subtitle tampil di video sesuai mode di Pengaturan). Panel **Terjemahan** (v0.4) ada di halaman Pemutar. Menyusul: **Dubbing** (v0.5), **Provider** (v0.6).
 
 Elemen utama UI adalah panel jalur (audio asli / terjemahan / dubbing) bergaya mixer, tempat tiap jalur bisa dimatikan. UI responsif untuk desktop dan browser HP; tidak ada aplikasi Android native pada ruang lingkup awal.
 
@@ -183,10 +190,11 @@ Rust + Axum, **satu crate** `core/` (modular monolith). Modul sebagai file/modul
 | `tus` | Upload resumable (creation, termination) | ✅ v0.2 |
 | `sources` + `importer` | Adapter yt-dlp (opt-in): ekstrak URL putar, dan impor ke Pustaka | ✅ v0.2 / v0.3.1 |
 | `db` | SQLite + migrasi berversi | ✅ v0.2 |
-| Provider Manager | Pilihan provider, health check, fallback | v0.4 |
+| `translation/` + `translate` + `subtitles` | Provider terjemahan modular, job terjemahan per segmen, subtitle ganda | ✅ v0.4 |
+| Provider Manager (fallback, prioritas) | Beberapa provider sekaligus, fallback | v0.6 |
 
 ### AI dan Media Engines (Python)
-Berjalan sebagai **worker HTTP lokal** (hanya loopback) yang dipanggil Job Manager. Yang sudah ada: **`engines/whisper`** (v0.3), worker stdlib Python yang membungkus faster-whisper atau whisper.cpp (`whisper-cli`) dengan protokol NDJSON (progres, hasil, pembatalan dengan menutup koneksi); lihat `engines/whisper/README.md`. Translation, TTS, Dubbing, dan Audio Sync menyusul (v0.4–v0.5). Audio sementara diekstrak oleh FFmpeg di sisi Rust ke `storage/audio/<id>/` lalu **dihapus setelah job selesai** (hemat disk).
+Berjalan sebagai **worker HTTP lokal** (hanya loopback) yang dipanggil Job Manager. Yang sudah ada: **`engines/whisper`** (v0.3), worker stdlib Python yang membungkus faster-whisper atau whisper.cpp (`whisper-cli`) dengan protokol NDJSON (progres, hasil, pembatalan dengan menutup koneksi); lihat `engines/whisper/README.md`. Terjemahan (v0.4) sudah selesai di sisi Rust (modul `translation/` + `translate`, bukan worker Python); TTS, Dubbing, dan Audio Sync menyusul (v0.5). Audio sementara diekstrak oleh FFmpeg di sisi Rust ke `storage/audio/<id>/` lalu **dihapus setelah job selesai** (hemat disk).
 
 ### Providers
 Adapter terpisah: video, TeraBox, translation, TTS.
@@ -219,7 +227,7 @@ Jangan menambah Redis atau microservices sebelum dibutuhkan.
 ```text
 GenVora-Stream/
 ├── apps/web/src/
-│   ├── components/      # Switch, TrackLanes, Player, MediaFacts, PrepareStatus
+│   ├── components/      # Switch, TrackLanes, Player, MediaFacts, PrepareStatus, TranslationPanel, TranscriptPanel
 │   ├── hooks/           # useOptions (saklar), useAuth, useJobs (SSE)
 │   ├── lib/             # format, aturan opsi, logika job (+ test)
 │   ├── pages/           # Dashboard, Streaming, Upload, Library, Watch, Queue, Login, Settings, ComingSoon
@@ -229,7 +237,7 @@ GenVora-Stream/
 ├── core/                # satu crate Rust (modular monolith)
 │   ├── src/             # api, auth, config, db, engine (klien mesin), error, jobs, media, options,
 │   │                    # sources, storage, transcode, transcribe, transcript (SRT/VTT), tus, upload,
-│   │                    # url_guard, worker
+│   │                    # url_guard, worker, translate, translation/ (provider), subtitles
 │   └── tests/           # integration test HTTP (api, auth, jobs, tus, sources, transcribe)
 ├── engines/
 │   ├── whisper/         # ✅ worker transkripsi: server.py, transcriber.py, tests/
@@ -300,8 +308,10 @@ Worker Python faster-whisper (HTTP lokal), job `transcribe` (ekstraksi audio, AS
 
 Belum: mengedit teks transkrip, diarisasi pembicara, subtitle per-kata, dan **uji otomatis dengan model Whisper sungguhan** (lihat Status). Lihat `docs/V0.3_NEXT_STEPS.md`.
 
-### v0.4: Translation
-Translation provider interface, terjemahan per segmen, subtitle ganda, pengaturan bahasa, **override saklar per video**.
+### v0.4: Translation ✅ (dengan catatan)
+Interface provider modular (`mock`, `libretranslate`), terjemahan per segmen sebagai background job (resume, retry hanya segmen gagal, hasil parsial tersimpan), subtitle ganda (asli / terjemahan / bilingual / tanpa) di pemutar + ekspor SRT/VTT bilingual, pengaturan bahasa sumber/tujuan tervalidasi backend, **override per video**. Tanpa migrasi DB baru. Lihat `docs/V0.4_NEXT_STEPS.md` dan `V0.4-RELEASE-NOTES.md`.
+
+Belum: provider cloud/HTTPS, evaluasi kualitas terjemahan nyata, pemecahan baris subtitle panjang, penyuntingan hasil terjemahan, terjemahan otomatis setelah transkripsi.
 
 ### v0.5: Dubbing
 TTS provider interface, audio terjemahan, sinkronisasi (dengan batas time-stretch dan fallback), pilihan original/dubbed.
@@ -377,6 +387,12 @@ Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, pe
 - Ekspor video dubbing: setelah pipeline audio stabil.
 
 ---
+
+## Status v0.4
+
+Semua test otomatis lulus (angka di `docs/V0.4-TEST-REPORT.md`): Rust, Python, Vitest, dan E2E browser (termasuk terjemahan dari UI, subtitle bilingual yang dimuat browser, override per video, dan ketahanan setelah restart).
+
+**Yang belum terbukti:** terjemahan nyata. Alur diuji dengan provider `mock` (tiruan) dan adapter LibreTranslate terhadap server tiruan lokal; belum ada uji terhadap LibreTranslate/penyedia sungguhan, jadi kualitas, kecepatan, dan perilaku pada pasangan bahasa tertentu belum diketahui. Provider cloud berbayar sengaja belum ditambahkan (butuh persetujuan Anda).
 
 ## Status v0.3.1
 

@@ -14,7 +14,10 @@ pub mod sources;
 pub mod storage;
 pub mod transcode;
 pub mod transcribe;
+pub mod subtitles;
 pub mod transcript;
+pub mod translate;
+pub mod translation;
 pub mod tus;
 pub mod upload;
 pub mod url_guard;
@@ -36,10 +39,12 @@ pub struct AppState {
     pub engine: Option<engine::EngineClient>,
     /// Satu transkripsi pada satu waktu.
     pub engine_gate: Arc<tokio::sync::Semaphore>,
-    /// Cache singkat status terpasangnya yt-dlp (menjalankan --version tidak murah).
     /// Relay HLS/MP4 (opt-in).
     pub relay: relay::Relay,
+    /// Cache singkat status terpasangnya yt-dlp (menjalankan --version tidak murah).
     pub ytdlp_probe: Mutex<Option<(std::time::Instant, bool)>>,
+    /// Engine terjemahan (None bila GENVORA_TRANSLATION_PROVIDER tidak diset).
+    pub translation: Option<translation::TranslationEngine>,
     /// id upload tus yang sedang menerima PATCH (mencegah dua PATCH bersamaan).
     pub tus_busy: Mutex<HashSet<Uuid>>,
 }
@@ -53,7 +58,23 @@ pub fn same_path(a: &str, b: &Path) -> bool {
     ca == cb
 }
 
+impl AppState {
+    /// Pengaturan efektif untuk satu video: global + override per video (+ aturan `effective()`).
+    pub async fn effective_for(&self, rec: &storage::MediaRecord) -> options::EffectiveOptions {
+        let global = self.options.read().await.clone();
+        match &rec.overrides {
+            Some(ov) => global.with_overrides(ov).effective(),
+            None => global.effective(),
+        }
+    }
+}
+
 pub async fn build_app(config: config::Config) -> std::io::Result<Router> {
+    build_app_with(config, None).await
+}
+
+/// Seperti [`build_app`], tetapi provider terjemahan bisa disuntikkan (dipakai test dan provider baru).
+pub async fn build_app_with(config: config::Config, provider: Option<Arc<dyn translation::TranslationProvider>>) -> std::io::Result<Router> {
     let storage = storage::Storage::new(config.storage_dir.clone()).await?;
     storage.cleanup_stale_tus(Duration::from_secs(48 * 3600)).await;
     let db = db::Db::open(&storage.db_path()).map_err(std::io::Error::other)?;
@@ -62,6 +83,11 @@ pub async fn build_app(config: config::Config) -> std::io::Result<Router> {
     let auth = auth::Auth::new(config.password.as_deref(), config.cookie_secure, config.session_ttl_secs);
     let options = RwLock::new(storage.load_options().await);
 
+    let provider = match provider {
+        Some(p) => Some(p),
+        None => translation::build_provider(&config.translation).map_err(std::io::Error::other)?,
+    };
+    let translation = provider.map(|p| translation::TranslationEngine::new(p, Duration::from_secs(config.translation.timeout_secs.clamp(1, 300))));
     let engine = config.engine_url.as_deref().map(engine::EngineClient::from_url).transpose().map_err(std::io::Error::other)?;
     let relay = relay::Relay::new(config.allow_private_urls).map_err(std::io::Error::other)?;
     let state: SharedState = Arc::new(AppState {
@@ -75,6 +101,7 @@ pub async fn build_app(config: config::Config) -> std::io::Result<Router> {
         engine_gate: Arc::new(tokio::sync::Semaphore::new(1)),
         relay,
         ytdlp_probe: Mutex::new(None),
+        translation,
         tus_busy: Mutex::new(HashSet::new()),
     });
     worker::spawn_workers(state.clone());

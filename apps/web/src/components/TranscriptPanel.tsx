@@ -1,11 +1,10 @@
 import { RefObject, useEffect, useRef, useState } from 'react';
 import { useJobs } from '../hooks/useJobs';
-import { useOptions } from '../hooks/useOptions';
 import { progressLabel } from '../lib/jobs';
 import { activeSegmentIndex, formatTimecode, originalSubtitleVisible, seekTime } from '../lib/transcript';
 import { LANGUAGES, languageLabel } from '../lib/options';
 import { api } from '../services/api';
-import type { MediaRecord, Transcript, TranscriptionStatus } from '../types';
+import type { MediaRecord, SubtitleMode, Transcript, TranscriptionStatus, Translation } from '../types';
 
 interface Props {
   rec: MediaRecord;
@@ -13,11 +12,15 @@ interface Props {
   time: number;
   /** Dipanggil setelah transkrip dihapus agar halaman memuat ulang rekaman. */
   onChanged: () => void;
+  /** Mode subtitle efektif video ini (global + override). */
+  subtitleMode: SubtitleMode;
+  /** Terjemahan bahasa tujuan efektif, bila sudah ada. */
+  translation?: Translation | null;
 }
 
-export function TranscriptPanel({ rec, videoRef, time, onChanged }: Props) {
+export function TranscriptPanel({ rec, videoRef, time, onChanged, subtitleMode, translation }: Props) {
   const { jobFor, transcribe, cancel, retry } = useJobs();
-  const { effective } = useOptions();
+  const trById = new Map((translation?.segments ?? []).filter((x) => x.status === 'ok' && x.translation).map((x) => [x.id, x.translation as string]));
   const [engine, setEngine] = useState<TranscriptionStatus | null>(null);
   const [transcript, setTranscript] = useState<Transcript | null>(null);
   const [language, setLanguage] = useState('auto');
@@ -82,8 +85,8 @@ export function TranscriptPanel({ rec, videoRef, time, onChanged }: Props) {
             )}
           </span>
         </div>
-        {!originalSubtitleVisible(effective.subtitle_mode) && (
-          <p className="muted">Subtitle di video sedang tidak ditampilkan karena mode subtitle di Pengaturan adalah “{effective.subtitle_mode === 'off' ? 'tanpa subtitle' : 'terjemahan saja'}”.</p>
+        {!originalSubtitleVisible(subtitleMode) && (
+          <p className="muted">Subtitle di video sedang tidak ditampilkan karena mode subtitle di Pengaturan adalah “{subtitleMode === 'off' ? 'tanpa subtitle' : 'terjemahan saja'}”.</p>
         )}
         {rec.transcript.segment_count === 0 && <p className="muted">Tidak ada ucapan yang terdeteksi.</p>}
         {transcript && transcript.segments.length > 0 && (
@@ -92,7 +95,10 @@ export function TranscriptPanel({ rec, videoRef, time, onChanged }: Props) {
               <li key={s.id} data-active={i === idx}>
                 <button onClick={() => seek(s.start)} aria-label={`Lompat ke ${formatTimecode(s.start)}`}>
                   <time>{formatTimecode(s.start)}</time>
-                  <span>{s.text}</span>
+                  <span>
+                    {s.text}
+                    {trById.has(s.id) && <em className="tr-line">{trById.get(s.id)}</em>}
+                  </span>
                 </button>
               </li>
             ))}

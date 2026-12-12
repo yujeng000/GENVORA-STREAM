@@ -4,8 +4,8 @@ use crate::{
     error::ApiError,
     jobs::{Job, JobKind},
     media,
-    options::{EffectiveOptions, ProcessingOptions},
-    relay, sources, transcript, tus, upload,
+    options::{EffectiveOptions, ProcessingOptions, VideoOverrides, AUTO},
+    relay, sources, subtitles, transcript, translate, tus, upload,
     storage::MediaRecord,
     url_guard, SharedState,
 };
@@ -19,6 +19,7 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use serde_json::json;
 use std::convert::Infallible;
 use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
@@ -72,6 +73,12 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/media/:id/transcript", get(get_transcript).delete(delete_transcript))
         .route("/api/media/:id/transcript.vtt", get(transcript_vtt))
         .route("/api/media/:id/transcript.srt", get(transcript_srt))
+        .route("/api/media/:id/settings", get(get_video_settings).put(put_video_settings).delete(delete_video_settings))
+        .route("/api/media/:id/translate", post(translate_media))
+        .route("/api/media/:id/translation", get(get_translation).delete(delete_translation))
+        .route("/api/media/:id/subtitle.vtt", get(subtitle_vtt))
+        .route("/api/media/:id/subtitle.srt", get(subtitle_srt))
+        .route("/api/translation", get(translation_status))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/:id", get(get_job))
         .route("/api/jobs/:id/cancel", post(cancel_job))
@@ -199,6 +206,7 @@ async fn get_settings(State(st): State<SharedState>) -> Json<SettingsResponse> {
 }
 
 async fn put_settings(State(st): State<SharedState>, Json(body): Json<ProcessingOptions>) -> Result<Json<SettingsResponse>, ApiError> {
+    body.validate_source().map_err(ApiError::BadRequest)?;
     let new = body.sanitized();
     let mut guard = st.options.write().await;
     st.storage.save_options(&new).await?;
@@ -328,8 +336,13 @@ async fn delete_transcript(State(st): State<SharedState>, Path(id): Path<String>
     if rec.transcript.is_none() {
         return Err(ApiError::NotFound);
     }
-    st.storage.delete_transcript(id).await?;
-    st.storage.update_record(id, |r| r.transcript = None).await?;
+    st.jobs.purge_media_kind(id, JobKind::Translate).await?; // terjemahan berasal dari transkrip ini
+    st.storage.delete_transcript(id).await?; // folder subtitle (termasuk terjemahan) ikut dihapus
+    st.storage.update_record(id, |r| {
+        r.transcript = None;
+        r.translations.clear();
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -392,4 +405,169 @@ async fn events(State(st): State<SharedState>) -> Sse<impl Stream<Item = Result<
         .filter_map(|job| Event::default().event("job").json_data(&job).ok())
         .map(Ok);
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+// ---------- pengaturan per video (v0.4) ----------
+
+#[derive(Serialize)]
+struct VideoSettingsResponse {
+    /// Pengaturan global (default).
+    global: ProcessingOptions,
+    /// Hanya field yang ditimpa untuk video ini; `null` = ikuti global.
+    overrides: VideoOverrides,
+    /// Nilai yang dipakai pipeline untuk video ini.
+    effective: EffectiveOptions,
+}
+
+async fn video_settings_response(st: &SharedState, rec: &MediaRecord) -> Json<VideoSettingsResponse> {
+    let global = st.options.read().await.clone();
+    let overrides = rec.overrides.clone().unwrap_or_default();
+    Json(VideoSettingsResponse { effective: global.with_overrides(&overrides).effective(), global, overrides })
+}
+
+async fn get_video_settings(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Json<VideoSettingsResponse>, ApiError> {
+    let rec = st.storage.get_record(parse_id(&id)?).await?.ok_or(ApiError::NotFound)?;
+    Ok(video_settings_response(&st, &rec).await)
+}
+
+async fn put_video_settings(State(st): State<SharedState>, Path(id): Path<String>, Json(body): Json<VideoOverrides>) -> Result<Json<VideoSettingsResponse>, ApiError> {
+    let ov = body.validated().map_err(ApiError::BadRequest)?;
+    let stored = (!ov.is_empty()).then_some(ov);
+    let rec = st.storage.update_record(parse_id(&id)?, |r| r.overrides = stored).await?.ok_or(ApiError::NotFound)?;
+    Ok(video_settings_response(&st, &rec).await)
+}
+
+async fn delete_video_settings(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Json<VideoSettingsResponse>, ApiError> {
+    let rec = st.storage.update_record(parse_id(&id)?, |r| r.overrides = None).await?.ok_or(ApiError::NotFound)?;
+    Ok(video_settings_response(&st, &rec).await)
+}
+
+// ---------- terjemahan (v0.4) ----------
+
+async fn translation_status(State(st): State<SharedState>) -> Json<serde_json::Value> {
+    let Some(engine) = &st.translation else {
+        return Json(json!({ "configured": false, "available": false, "provider": null, "reason": "Provider terjemahan belum dikonfigurasi (GENVORA_TRANSLATION_PROVIDER)." }));
+    };
+    let health = engine.health().await;
+    Json(json!({
+        "configured": true,
+        "available": health.is_ok(),
+        "provider": engine.info(),
+        "reason": health.err().map(|e| e.to_string()),
+    }))
+}
+
+/// Bahasa tujuan efektif untuk video ini, atau `?lang=` bila diberikan (divalidasi).
+fn lang_or_effective(q: &HashMap<String, String>, effective_target: &str) -> Result<String, ApiError> {
+    match q.get("lang").map(|l| l.trim().to_ascii_lowercase()) {
+        None => Ok(effective_target.to_string()),
+        Some(l) if crate::options::valid_language(&l) => Ok(l),
+        Some(_) => Err(ApiError::BadRequest("Kode bahasa tidak valid".into())),
+    }
+}
+
+async fn translate_media(State(st): State<SharedState>, Path(id): Path<String>) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let id = parse_id(&id)?;
+    let engine = st.translation.as_ref().ok_or_else(|| ApiError::Disabled("Provider terjemahan belum dikonfigurasi (GENVORA_TRANSLATION_PROVIDER).".into()))?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let eff = st.effective_for(&rec).await;
+    // Saklar OFF (global atau per video) -> tidak ada job, tidak ada panggilan ke provider.
+    if !eff.options.translation_enabled {
+        return Err(ApiError::Conflict("Terjemahan dimatikan untuk video ini".into()));
+    }
+    let Some(info) = &rec.transcript else {
+        return Err(ApiError::Conflict("Transkrip belum tersedia. Buat transkrip terlebih dahulu.".into()));
+    };
+    let source = translate::resolve_source(&eff.options.source_language, &info.language);
+    let target = eff.options.target_language.clone();
+    if source != AUTO && source == target {
+        return Err(ApiError::Conflict("Bahasa sumber dan bahasa tujuan sama; tidak ada yang perlu diterjemahkan".into()));
+    }
+    engine.check_languages(&source, &target).map_err(ApiError::Conflict)?;
+    let transcript = st.storage.load_transcript(id).await?.ok_or_else(|| ApiError::Conflict("Transkrip belum tersedia".into()))?;
+    if let Some(t) = st.storage.load_translation(id, &target).await? {
+        if t.is_valid_for(id, &transcript, &source, &target, &engine.info().id) && t.is_complete() {
+            return Err(ApiError::Conflict("Terjemahan ke bahasa ini sudah ada. Hapus dulu untuk membuat ulang.".into()));
+        }
+    }
+    let job = st.jobs.enqueue_with(JobKind::Translate, Some(id), Some(json!({ "source": source, "target": target }))).await?;
+    // enqueue mengembalikan job aktif yang sudah ada; jangan diam-diam menganggapnya sama bila bahasanya beda.
+    if job.params.as_ref().and_then(|p| p["target"].as_str()) != Some(target.as_str()) {
+        return Err(ApiError::Conflict("Penerjemahan ke bahasa lain sedang berjalan untuk video ini. Tunggu selesai atau batalkan dulu.".into()));
+    }
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// Terjemahan yang masih berlaku untuk transkrip saat ini (basi/berbeda versi/segmen diubah -> tidak ada).
+/// Yang divalidasi hanya yang objektif dari berkas + transkrip; sumber/provider tidak dicocokkan
+/// dengan konfigurasi saat ini (lihat `Translation::matches_transcript`).
+async fn fresh_translation(st: &SharedState, id: uuid::Uuid, lang: &str) -> Result<Option<translate::Translation>, ApiError> {
+    let Some(t) = st.storage.load_translation(id, lang).await? else { return Ok(None) };
+    let Some(transcript) = st.storage.load_transcript(id).await? else { return Ok(None) };
+    Ok(t.matches_transcript(id, &transcript, lang).then_some(t))
+}
+
+async fn get_translation(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<Json<translate::Translation>, ApiError> {
+    let id = parse_id(&id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let lang = lang_or_effective(&q, &st.effective_for(&rec).await.options.target_language)?;
+    Ok(Json(fresh_translation(&st, id, &lang).await?.ok_or(ApiError::NotFound)?))
+}
+
+async fn delete_translation(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<StatusCode, ApiError> {
+    let id = parse_id(&id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let lang = lang_or_effective(&q, &st.effective_for(&rec).await.options.target_language)?;
+    st.jobs.purge_media_kind(id, JobKind::Translate).await?;
+    if !st.storage.delete_translation(id, &lang).await? {
+        return Err(ApiError::NotFound);
+    }
+    st.storage.update_record(id, |r| r.translations.retain(|x| x.target_language != lang)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn subtitle_file(st: &SharedState, id: &str, q: &HashMap<String, String>, ext: &str) -> Result<Response, ApiError> {
+    let id = parse_id(id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let eff = st.effective_for(&rec).await;
+    let mode = match q.get("mode").map(String::as_str) {
+        Some(m) => subtitles::CueMode::parse(m).ok_or_else(|| ApiError::BadRequest("mode harus original, translated, atau both".into()))?,
+        None => match eff.options.subtitle_mode {
+            crate::options::SubtitleMode::Off => return Err(ApiError::BadRequest("Subtitle dimatikan untuk video ini".into())),
+            crate::options::SubtitleMode::Original => subtitles::CueMode::Original,
+            crate::options::SubtitleMode::Translated => subtitles::CueMode::Translated,
+            crate::options::SubtitleMode::Both => subtitles::CueMode::Both,
+        },
+    };
+    let lang = lang_or_effective(q, &eff.options.target_language)?;
+    let t = st.storage.load_transcript(id).await?.ok_or(ApiError::NotFound)?;
+    let tr = if mode == subtitles::CueMode::Original { None } else { fresh_translation(st, id, &lang).await? };
+    if mode == subtitles::CueMode::Translated && tr.is_none() {
+        return Err(ApiError::NotFound); // subtitle terjemahan hanya ada bila hasilnya tersedia
+    }
+    let cues = subtitles::cues(&t, tr.as_ref(), mode);
+    let (body, ctype) = if ext == "vtt" { (subtitles::to_vtt(&cues), "text/vtt; charset=utf-8") } else { (subtitles::to_srt(&cues), "application/x-subrip; charset=utf-8") };
+    let mut res = body.into_response();
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if ext == "srt" {
+        let suffix = match mode {
+            subtitles::CueMode::Original => "",
+            subtitles::CueMode::Translated => ".translated",
+            subtitles::CueMode::Both => ".bilingual",
+        };
+        let name = transcript::download_name(&rec.display_name, &format!("{lang}{suffix}.srt"));
+        h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).unwrap_or_else(|_| HeaderValue::from_static("attachment")));
+    }
+    Ok(res)
+}
+
+async fn subtitle_vtt(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<Response, ApiError> {
+    subtitle_file(&st, &id, &q, "vtt").await
+}
+
+async fn subtitle_srt(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<Response, ApiError> {
+    subtitle_file(&st, &id, &q, "srt").await
 }

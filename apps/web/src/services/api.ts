@@ -1,4 +1,20 @@
-import type { AuthState, Health, Job, MediaRecord, ProcessingOptions, RelayRequest, RelaySession, ResolvedSource, SettingsResponse, SourceCheck, Transcript } from '../types';
+import type {
+  AuthState,
+  Health,
+  Job,
+  MediaRecord,
+  ProcessingOptions,
+  RelayRequest,
+  RelaySession,
+  ResolvedSource,
+  SettingsResponse,
+  SourceCheck,
+  Transcript,
+  Translation,
+  TranslationStatus,
+  VideoOverrides,
+  VideoSettingsResponse,
+} from '../types';
 
 export class ApiError extends Error {
   status: number;
@@ -61,6 +77,15 @@ export const api = {
   deleteTranscript: (id: string) => request<void>(`/media/${enc(id)}/transcript`, { method: 'DELETE' }),
   transcriptUrl: (id: string, ext: 'vtt' | 'srt') => `/api/media/${enc(id)}/transcript.${ext}`,
   importSource: (url: string, confirmRights: boolean) => request<Job>('/sources/import', json('POST', { url, confirm_rights: confirmRights })),
+  getVideoSettings: (id: string) => request<VideoSettingsResponse>(`/media/${enc(id)}/settings`),
+  putVideoSettings: (id: string, o: VideoOverrides) => request<VideoSettingsResponse>(`/media/${enc(id)}/settings`, json('PUT', o)),
+  translationStatus: () => request<TranslationStatus>('/translation'),
+  translate: (id: string) => request<Job>(`/media/${enc(id)}/translate`, json('POST')),
+  getTranslation: (id: string, lang: string) => request<Translation>(`/media/${enc(id)}/translation?lang=${enc(lang)}`),
+  deleteTranslation: (id: string, lang: string) => request<void>(`/media/${enc(id)}/translation?lang=${enc(lang)}`, { method: 'DELETE' }),
+  /** Subtitle ganda. `v` hanya untuk membuang cache browser saat hasil berubah. */
+  subtitleUrl: (id: string, ext: 'vtt' | 'srt', mode: 'original' | 'translated' | 'both', lang: string, v?: number) =>
+    `/api/media/${enc(id)}/subtitle.${ext}?mode=${mode}&lang=${enc(lang)}${v === undefined ? '' : `&v=${v}`}`,
   listJobs: () => request<{ items: Job[] }>('/jobs').then((r) => r.items),
   cancelJob: (id: string) => request<Job>(`/jobs/${enc(id)}/cancel`, json('POST')),
   retryJob: (id: string) => request<Job>(`/jobs/${enc(id)}/retry`, json('POST')),

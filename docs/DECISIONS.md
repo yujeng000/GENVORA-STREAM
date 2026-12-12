@@ -1,6 +1,6 @@
 # Keputusan Arsitektur (ADR ringkas)
 
-Status: **revisi 1, diperbarui saat v0.3**. Boleh diubah, tetapi ubah di sini dan di README sekaligus.
+Status: **revisi 1, diperbarui saat v0.4**. Boleh diubah, tetapi ubah di sini dan di README sekaligus.
 
 | # | Keputusan | Alasan | Ditinjau ulang |
 |---|---|---|---|
@@ -34,3 +34,11 @@ Status: **revisi 1, diperbarui saat v0.3**. Boleh diubah, tetapi ubah di sini da
 | 28 | Hasil unduhan masuk lewat `finalize_upload` yang sama dengan upload | Satu jalur validasi (FFprobe), penamaan aman, dan penjadwalan konversi/transkripsi otomatis | - |
 | 29 | Relay HLS/MP4 opt-in (`GENVORA_RELAY_ENABLED`): server mengambil dan meneruskan stream tanpa menyimpan; klien HTTP `reqwest` (rustls) dengan redirect manual, resolver DNS yang menyaring alamat privat, tanpa proxy sistem; URL hasil tulis ulang ditandatangani HMAC-SHA256 dengan kunci acak per proses | CORS/Referer membuat pemutaran langsung gagal di banyak sumber; penandatanganan mencegah relay menjadi proxy terbuka; penyaringan di resolver menutup celah DNS rebinding | DRM/login/blokir IP tidak didukung. `Cargo.lock` dibuat dengan resolver sadar-MSRV agar tetap membangun di Rust 1.75 |
 | 30 | `pick_format` menerima format tanpa info codec (null) dan menolak HLS video-saja/audio-saja; Referer dan User-Agent dari yt-dlp diteruskan (cookie tidak) | Situs generik sering tanpa info codec sehingga ditolak keliru; video bisu tidak boleh terpilih | - |
+| 31 | v0.4: provider terjemahan = trait Rust `TranslationProvider` + `TranslationEngine` pembungkus (timeout, batas, validasi hasil per segmen). Provider: `mock` (tiruan) dan `libretranslate` (http, loopback default) | Engine tidak terikat satu provider; tidak ada layanan berbayar yang dipakai tanpa persetujuan; tanpa dependensi HTTP/TLS baru | Provider cloud/HTTPS setelah keputusan biaya + privasi |
+| 32 | Terjemahan disimpan di `storage/subtitles/<id>/translation.<lang>.json` + ringkasan `translations` di `meta.json`; **tanpa migrasi DB baru** (job memakai tabel `jobs` yang ada, kind `translate`) | Konsisten dengan DECISIONS #5 dan #22 | Pindah ke SQLite bila perlu pencarian lintas video |
+| 33 | Terjemahan hanya berlaku bila `transcript_fingerprint` (SHA-256 isi transkrip) + bahasa sumber/tujuan + provider sama; selain itu dianggap basi (404, tidak dipakai di subtitle) | Cache tidak boleh memakai hasil dari bahasa/versi transkrip lain | - |
+| 34 | Override per video = `meta.json -> overrides` (translation_enabled, source_language, target_language, subtitle_mode; null = ikuti global). Dubbing sengaja tidak ada. Nilai efektif dihitung backend (`with_overrides().effective()`), dicerminkan di TS | Mewarisi DECISIONS #8; global tidak pernah diubah oleh override | Dubbing per video di v0.5 |
+| 35 | Validasi bahasa: target global tetap diperbaiki diam-diam ke `id` (perilaku v0.3 dipertahankan); `source_language` global dan semua override ditolak 400 bila tidak valid | Tidak merusak kontrak lama, field baru ketat | - |
+| 36 | Job terjemahan dilanjutkan, bukan diulang: segmen `ok` tidak dikirim ulang; kegagalan per segmen dicatat; job `failed` bila ada segmen gagal tetapi hasil valid tersimpan; berhenti setelah 3 kegagalan provider berturut-turut | Hemat biaya/kuota provider; retry murah | - |
+| 37 | Subtitle ganda: `GET /api/media/:id/subtitle.{vtt,srt}?mode=original|translated|both&lang=`; `translated` hanya berisi segmen yang punya hasil; `both` menampilkan teks asli saja untuk segmen tanpa hasil; terjemahan di VTT dibungkus `<c.tr>`. Route v0.3 `transcript.{vtt,srt}` tidak diubah | Timestamp selalu dari transkrip asli | - |
+| 38 | Terjemahan tidak otomatis setelah transkripsi (tidak ada `AUTO_TRANSLATE`) | Mengirim transkrip ke provider harus keputusan pengguna | Tambahkan opt-in bila diminta |

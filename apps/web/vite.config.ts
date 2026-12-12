@@ -8,5 +8,5 @@ export default defineConfig({
     // Browser selalu memanggil /api; Vite meneruskannya ke backend Rust.
     proxy: { '/api': { target: 'http://127.0.0.1:8080', changeOrigin: false } },
   },
-  test: { environment: 'node', include: ['src/**/*.test.ts'] },
+  test: { environment: 'node', include: ['src/**/*.test.{ts,tsx}'] },
 });

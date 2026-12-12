@@ -197,3 +197,18 @@ pub async fn wait_until(app: &Router, media_id: &str, pred: impl Fn(&Value) -> b
     }
     panic!("kondisi job tidak tercapai dalam 60 detik");
 }
+
+/// Seperti `env_engine`, tetapi dengan provider terjemahan yang disuntikkan (None = ikuti konfigurasi).
+pub async fn env_translation(
+    provider: Option<std::sync::Arc<dyn genvora_core::translation::TranslationProvider>>,
+    f: impl FnOnce(&mut Config),
+) -> (Env, Engine) {
+    let dir = std::env::temp_dir().join(format!("genvora-test-{}", Uuid::new_v4()));
+    let engine = start_engine(&dir.join("storage/audio"), 0.0).await;
+    let mut cfg = Config::local(dir.join("storage"));
+    cfg.max_upload_bytes = 20 * 1024 * 1024;
+    cfg.engine_url = Some(engine.url());
+    f(&mut cfg);
+    let app = genvora_core::build_app_with(cfg, provider).await.unwrap();
+    (Env { app, dir }, engine)
+}

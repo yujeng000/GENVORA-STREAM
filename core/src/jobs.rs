@@ -16,6 +16,7 @@ pub enum JobKind {
     PreparePlayback,
     Transcribe,
     ImportUrl,
+    Translate,
 }
 
 impl JobKind {
@@ -24,6 +25,7 @@ impl JobKind {
             JobKind::PreparePlayback => "prepare_playback",
             JobKind::Transcribe => "transcribe",
             JobKind::ImportUrl => "import_url",
+            JobKind::Translate => "translate",
         }
     }
     fn parse(s: &str) -> Option<Self> {
@@ -31,6 +33,7 @@ impl JobKind {
             "prepare_playback" => Some(JobKind::PreparePlayback),
             "transcribe" => Some(JobKind::Transcribe),
             "import_url" => Some(JobKind::ImportUrl),
+            "translate" => Some(JobKind::Translate),
             _ => None,
         }
     }
@@ -84,6 +87,12 @@ pub struct Job {
 }
 
 const COLS: &str = "id, kind, media_id, status, progress, error, attempts, created_at, updated_at, params";
+
+/// Jenis job yang dikenal versi ini. Storage bisa berisi baris dari cabang/versi lain
+/// (mis. job versi lebih baru): baris seperti itu dilewati di semua jalur baca/antre dan
+/// tidak diubah (kecuali ikut terhapus bila medianya sendiri dihapus), agar satu baris asing tidak menggagalkan daftar job
+/// atau membuat worker mencoba menjalankan job yang tidak dikenalnya.
+const KNOWN_KINDS: &str = "kind IN ('prepare_playback', 'transcribe', 'import_url', 'translate')";
 
 fn conv<E: std::error::Error + Send + Sync + 'static>(i: usize, e: E) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
@@ -150,23 +159,30 @@ impl JobManager {
     /// Job yang tertahan "running" karena proses mati dilanjutkan dari awal.
     pub async fn recover(&self) -> Result<(), ApiError> {
         let now = now_secs() as i64;
-        self.db
-            .call(move |c| c.execute("UPDATE jobs SET status='queued', progress=0, updated_at=?1 WHERE status='running'", [now]))
+        let unknown = self
+            .db
+            .call(move |c| {
+                c.execute(&format!("UPDATE jobs SET status='queued', progress=0, updated_at=?1 WHERE status='running' AND {KNOWN_KINDS}"), [now])?;
+                c.query_row(&format!("SELECT COUNT(*) FROM jobs WHERE NOT ({KNOWN_KINDS})"), [], |r| r.get::<_, i64>(0))
+            })
             .await?;
+        if unknown > 0 {
+            tracing::warn!("{unknown} job dengan jenis tidak dikenal dilewati (kemungkinan dari versi lain); datanya tidak diubah");
+        }
         self.wake.notify_one();
         Ok(())
     }
 
     pub async fn get(&self, id: Uuid) -> Result<Option<Job>, ApiError> {
         self.db
-            .call(move |c| c.query_row(&format!("SELECT {COLS} FROM jobs WHERE id=?1"), [id.to_string()], row_to_job).optional())
+            .call(move |c| c.query_row(&format!("SELECT {COLS} FROM jobs WHERE id=?1 AND {KNOWN_KINDS}"), [id.to_string()], row_to_job).optional())
             .await
     }
 
     pub async fn list(&self, limit: u32) -> Result<Vec<Job>, ApiError> {
         self.db
             .call(move |c| {
-                let mut st = c.prepare(&format!("SELECT {COLS} FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT ?1"))?;
+                let mut st = c.prepare(&format!("SELECT {COLS} FROM jobs WHERE {KNOWN_KINDS} ORDER BY created_at DESC, rowid DESC LIMIT ?1"))?;
                 let rows = st.query_map([limit], row_to_job)?.collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(rows)
             })
@@ -234,7 +250,7 @@ impl JobManager {
                 c.query_row(
                     &format!(
                         "UPDATE jobs SET status='running', attempts=attempts+1, progress=0, error=NULL, updated_at=?1 \
-                         WHERE id=(SELECT id FROM jobs WHERE status='queued' ORDER BY created_at, rowid LIMIT 1) RETURNING {COLS}"
+                         WHERE id=(SELECT id FROM jobs WHERE status='queued' AND {KNOWN_KINDS} ORDER BY created_at, rowid LIMIT 1) RETURNING {COLS}"
                     ),
                     [now],
                     row_to_job,
@@ -299,7 +315,7 @@ impl JobManager {
         let now = now_secs() as i64;
         let changed = self
             .db
-            .call(move |c| c.execute("UPDATE jobs SET status='cancelled', updated_at=?2 WHERE id=?1 AND status='queued'", params![id.to_string(), now]))
+            .call(move |c| c.execute(&format!("UPDATE jobs SET status='cancelled', updated_at=?2 WHERE id=?1 AND status='queued' AND {KNOWN_KINDS}"), params![id.to_string(), now]))
             .await?;
         if changed == 0 {
             if let Some((_, t)) = self.running.lock().unwrap_or_else(|p| p.into_inner()).get(&id) {
@@ -318,16 +334,35 @@ impl JobManager {
 
     pub async fn retry(&self, id: Uuid) -> Result<Job, ApiError> {
         let now = now_secs() as i64;
-        let changed = self
+        // Satu transaksi di koneksi yang sama, seperti `enqueue_with`: cek status, cek dedupe,
+        // lalu ubah. Retry tidak boleh melewati dedupe enqueue — bila job lain dengan jenis+media
+        // yang sama sudah aktif (queued/running), mengantrekan job lama ini akan menjalankan dua
+        // job yang sama bersamaan. `media_id IS ?3` juga mencakup job tanpa media (NULL).
+        let outcome = self
             .db
             .call(move |c| {
-                c.execute("UPDATE jobs SET status='queued', progress=0, error=NULL, updated_at=?2 WHERE id=?1 AND status IN ('failed','cancelled')", params![id.to_string(), now])
+                let tx = c.transaction()?;
+                let Some(job) = tx.query_row(&format!("SELECT {COLS} FROM jobs WHERE id=?1 AND {KNOWN_KINDS}"), [id.to_string()], row_to_job).optional()? else {
+                    return Ok(Err(ApiError::NotFound));
+                };
+                if !matches!(job.status, JobStatus::Failed | JobStatus::Cancelled) {
+                    return Ok(Err(ApiError::Conflict("Hanya job gagal atau dibatalkan yang dapat diulang".into())));
+                }
+                let active: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM jobs WHERE id<>?1 AND kind=?2 AND media_id IS ?3 AND status IN ('queued','running'))",
+                    params![id.to_string(), job.kind.as_str(), job.media_id.map(|m| m.to_string())],
+                    |r| r.get(0),
+                )?;
+                if active {
+                    return Ok(Err(ApiError::Conflict("Job yang sama sedang aktif. Tunggu selesai atau batalkan dulu.".into())));
+                }
+                tx.execute("UPDATE jobs SET status='queued', progress=0, error=NULL, updated_at=?2 WHERE id=?1 AND status IN ('failed','cancelled')", params![id.to_string(), now])?;
+                let job = tx.query_row(&format!("SELECT {COLS} FROM jobs WHERE id=?1"), [id.to_string()], row_to_job)?;
+                tx.commit()?;
+                Ok(Ok(job))
             })
             .await?;
-        let job = self.get(id).await?.ok_or(ApiError::NotFound)?;
-        if changed == 0 {
-            return Err(ApiError::Conflict("Hanya job gagal atau dibatalkan yang dapat diulang".into()));
-        }
+        let job = outcome?;
         self.emit(&job);
         self.wake.notify_one();
         Ok(job)
@@ -355,6 +390,39 @@ impl JobManager {
         }
         let m = media_id.to_string();
         self.db.call(move |c| c.execute("DELETE FROM jobs WHERE media_id=?1", [m])).await?;
+        Ok(())
+    }
+
+    /// Hentikan job berjalan jenis tertentu untuk satu media dan hapus yang masih antre
+    /// (mis. terjemahan saat transkrip sumbernya dihapus).
+    pub async fn purge_media_kind(&self, media_id: Uuid, kind: JobKind) -> Result<(), ApiError> {
+        let candidates: Vec<(Uuid, CancellationToken)> = self
+            .running
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|(_, (m, _))| *m == Some(media_id))
+            .map(|(id, (_, t))| (*id, t.clone()))
+            .collect();
+        let mut stopped = Vec::new();
+        for (id, token) in candidates {
+            if matches!(self.get(id).await?, Some(j) if j.kind == kind) {
+                token.cancel();
+                stopped.push(id);
+            }
+        }
+        for _ in 0..50 {
+            let busy = {
+                let running = self.running.lock().unwrap_or_else(|p| p.into_inner());
+                stopped.iter().any(|id| running.contains_key(id))
+            };
+            if !busy {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let (m, k) = (media_id.to_string(), kind.as_str());
+        self.db.call(move |c| c.execute("DELETE FROM jobs WHERE media_id=?1 AND kind=?2 AND status='queued'", params![m, k])).await?;
         Ok(())
     }
 }

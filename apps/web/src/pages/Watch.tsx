@@ -3,25 +3,30 @@ import { Link, useParams } from 'react-router-dom';
 import { MediaFacts } from '../components/MediaFacts';
 import { Player } from '../components/Player';
 import { PrepareStatus } from '../components/PrepareStatus';
+import { TranslationPanel } from '../components/TranslationPanel';
 import { TrackLanes } from '../components/TrackLanes';
 import { TranscriptPanel } from '../components/TranscriptPanel';
 import { useJobs } from '../hooks/useJobs';
 import { useOptions } from '../hooks/useOptions';
+import { useTranslationStatus } from '../hooks/useTranslationStatus';
+import { useVideoSettings } from '../hooks/useVideoSettings';
 import { needsRefresh, needsTranscriptRefresh } from '../lib/jobs';
-import { languageLabel } from '../lib/options';
-import { originalSubtitleVisible } from '../lib/transcript';
+import { applyOverrides, effectiveOptions } from '../lib/options';
+import { isTerminal, planSubtitle } from '../lib/translation';
 import { api } from '../services/api';
-import type { MediaRecord } from '../types';
+import type { MediaRecord, Translation } from '../types';
 import { isPlayable } from '../types';
 
 export function Watch() {
   const { id = '' } = useParams();
-  const { jobFor } = useJobs();
-  const { effective } = useOptions();
+  const { jobFor, cancel, retry } = useJobs();
+  const { options } = useOptions();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [time, setTime] = useState(0);
   const [rec, setRec] = useState<MediaRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [translation, setTranslation] = useState<Translation | null>(null);
 
   useEffect(() => {
     setRec(null);
@@ -37,6 +42,29 @@ export function Watch() {
     if (needsRefresh(rec, job) || needsTranscriptRefresh(rec, tJob)) void reload();
   }, [rec, job?.status, job?.id, tJob?.status, tJob?.id, reload]);
 
+  // Pengaturan efektif video ini (global + override). Sebelum dimuat, pakai global agar subtitle tidak berkedip.
+  const { settings, error: settingsError, saving, save } = useVideoSettings(id, JSON.stringify(options));
+  const eff = settings?.effective ?? effectiveOptions(applyOverrides(options, rec?.overrides));
+  const trJob = jobFor(id, 'translate');
+  const provider = useTranslationStatus(`${trJob?.id ?? ''}:${trJob?.status ?? ''}`);
+
+  // Job terjemahan selesai/gagal/dibatalkan -> ambil rekaman terbaru (ringkasan hasil) sekali per perubahan status.
+  useEffect(() => {
+    if (isTerminal(trJob)) void reload();
+  }, [trJob?.id, trJob?.status, reload]);
+
+  const target = eff.target_language;
+  const trStamp = rec?.translations.find((t) => t.target_language === target)?.updated_at ?? null;
+  useEffect(() => {
+    setTranslation(null);
+    if (trStamp !== null) api.getTranslation(id, target).then(setTranslation).catch(() => undefined);
+  }, [id, target, trStamp]);
+
+  const act = (fn: () => Promise<unknown>) =>
+    fn()
+      .then(() => setActionError(null))
+      .catch((e: Error) => setActionError(e.message));
+
   if (error)
     return (
       <>
@@ -49,6 +77,8 @@ export function Watch() {
     );
   if (!rec) return <p className="muted">Memuat…</p>;
 
+  const subtitlePlan = planSubtitle(rec, eff);
+
   return (
     <>
       <h1 className="truncate">{rec.display_name}</h1>
@@ -58,11 +88,7 @@ export function Watch() {
           src={api.streamUrl(rec.id)}
           videoRef={videoRef}
           onTime={setTime}
-          subtitle={
-            rec.transcript && originalSubtitleVisible(effective.subtitle_mode)
-              ? { src: api.transcriptUrl(rec.id, 'vtt'), lang: rec.transcript.language, label: languageLabel(rec.transcript.language) }
-              : null
-          }
+          subtitle={subtitlePlan.track}
         />
       ) : (
         <div className="stage stage-empty">
@@ -70,8 +96,22 @@ export function Watch() {
           <PrepareStatus rec={rec} />
         </div>
       )}
+      {subtitlePlan.note && <p className="muted">{subtitlePlan.note}</p>}
       <TrackLanes />
-      <TranscriptPanel rec={rec} videoRef={videoRef} time={time} onChanged={reload} />
+      <TranslationPanel
+        rec={rec}
+        settings={settings}
+        provider={provider}
+        job={trJob}
+        saving={saving}
+        error={settingsError ?? actionError}
+        onSave={(next) => void save(next)}
+        onTranslate={() => void act(() => api.translate(id).then(() => reload()))}
+        onCancel={(jid) => void act(() => cancel(jid))}
+        onRetry={(jid) => void act(() => retry(jid))}
+        onDelete={(lang) => void act(() => api.deleteTranslation(id, lang).then(() => reload()))}
+      />
+      <TranscriptPanel rec={rec} videoRef={videoRef} time={time} onChanged={reload} subtitleMode={eff.subtitle_mode} translation={translation} />
       <MediaFacts rec={rec} />
     </>
   );

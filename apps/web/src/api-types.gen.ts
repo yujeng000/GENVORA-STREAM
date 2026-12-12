@@ -1211,6 +1211,447 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/media/{id}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Pengaturan video ini - global, override, dan nilai efektif (v0.4) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VideoSettingsResponse"];
+                    };
+                };
+                /** @description Media tidak ada */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        /** Simpan override per video. Hanya field yang diisi yang menimpa global; null/tidak ada = ikuti global. Body kosong ({}) menghapus semua override. Tidak mengubah pengaturan global. Kode bahasa divalidasi ketat. */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["VideoOverrides"];
+                };
+            };
+            responses: {
+                /** @description Tersimpan */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VideoSettingsResponse"];
+                    };
+                };
+                /** @description Kode bahasa tidak valid */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Media tidak ada */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Nilai enum tidak valid */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        /** Hapus semua override (video kembali mengikuti global) */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["VideoSettingsResponse"];
+                    };
+                };
+                /** @description Media tidak ada */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/{id}/translate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Buat job terjemahan (background) memakai pengaturan efektif video ini. Melanjutkan hasil parsial yang masih berlaku. Bila sudah ada job aktif untuk video ini, job itu dikembalikan. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Job dibuat atau job aktif dikembalikan */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Job"];
+                    };
+                };
+                /** @description Media tidak ada */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Terjemahan dimatikan (global/per video), transkrip belum ada, bahasa sama/tidak didukung provider, terjemahan sudah lengkap, atau job bahasa lain sedang berjalan */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Provider terjemahan tidak dikonfigurasi */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/{id}/translation": {
+        parameters: {
+            query?: {
+                /** @description Bahasa tujuan; default = bahasa tujuan efektif video */
+                lang?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Hasil terjemahan per segmen. 404 bila belum ada atau sudah basi (transkrip berubah) */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Bahasa tujuan; default = bahasa tujuan efektif video */
+                    lang?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Translation"];
+                    };
+                };
+                /** @description Kode bahasa tidak valid */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Belum ada */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        /** Hapus terjemahan bahasa ini (dan hentikan job terjemahan yang masih antre/berjalan) */
+        delete: {
+            parameters: {
+                query?: {
+                    /** @description Bahasa tujuan; default = bahasa tujuan efektif video */
+                    lang?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Dihapus */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Kode bahasa tidak valid */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Belum ada */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/{id}/subtitle.vtt": {
+        parameters: {
+            query?: {
+                /** @description Default = mode subtitle efektif video (off -> 400) */
+                mode?: "original" | "translated" | "both";
+                /** @description Bahasa terjemahan; default = bahasa tujuan efektif */
+                lang?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** WebVTT subtitle ganda (v0.4). original = persis seperti transcript.vtt; translated = hanya segmen yang hasilnya ada; both = asli lalu terjemahan (di dalam c.tr), segmen tanpa terjemahan hanya menampilkan teks asli. Timestamp selalu dari transkrip asli. */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Default = mode subtitle efektif video (off -> 400) */
+                    mode?: "original" | "translated" | "both";
+                    /** @description Bahasa terjemahan; default = bahasa tujuan efektif */
+                    lang?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description text/vtt */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/vtt": string;
+                    };
+                };
+                /** @description Parameter tidak valid atau subtitle dimatikan */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Transkrip belum ada, atau mode translated tanpa hasil terjemahan */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/{id}/subtitle.srt": {
+        parameters: {
+            query?: {
+                mode?: "original" | "translated" | "both";
+                lang?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Unduhan SRT dengan aturan yang sama seperti subtitle.vtt (ekspor bilingual) */
+        get: {
+            parameters: {
+                query?: {
+                    mode?: "original" | "translated" | "both";
+                    lang?: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description application/x-subrip */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/x-subrip": string;
+                    };
+                };
+                /** @description Parameter tidak valid atau subtitle dimatikan */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Transkrip belum ada, atau mode translated tanpa hasil terjemahan */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/translation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status provider terjemahan (dikonfigurasi, dapat dijangkau, kemampuan) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TranslationStatus"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs": {
         parameters: {
             query?: never;
@@ -1437,7 +1878,7 @@ export interface components {
         /** @enum {string} */
         SourceKind: "direct" | "hls" | "unknown";
         /** @enum {string} */
-        JobKind: "prepare_playback" | "transcribe" | "import_url";
+        JobKind: "prepare_playback" | "transcribe" | "import_url" | "translate";
         /** @enum {string} */
         JobStatus: "queued" | "running" | "succeeded" | "failed" | "cancelled";
         ProcessingOptions: {
@@ -1445,8 +1886,85 @@ export interface components {
             /** @description Preferensi pengguna; efektif hanya bila translation_enabled true */
             dubbing_enabled: boolean;
             subtitle_mode: components["schemas"]["SubtitleMode"];
-            /** @description Tag bahasa, mis. id, en, pt-br. Tidak valid -> id */
+            /** @description Bahasa tujuan default, mis. id, en, pt-br. Tidak valid -> id */
             target_language: string;
+            /**
+             * @description "auto" (ikuti bahasa transkrip) atau kode bahasa. Kode tidak valid pada PUT ditolak (400). Berkas lama tanpa field ini = auto.
+             * @default auto
+             */
+            source_language: string;
+        };
+        /** @description Override per video. null/tidak ada = ikuti pengaturan global. Dubbing sengaja tidak ada (v0.5). */
+        VideoOverrides: {
+            translation_enabled?: boolean | null;
+            source_language?: string | null;
+            target_language?: string | null;
+            subtitle_mode?: components["schemas"]["SubtitleMode"] | null;
+        };
+        VideoSettingsResponse: {
+            global: components["schemas"]["ProcessingOptions"];
+            overrides: components["schemas"]["VideoOverrides"];
+            effective: components["schemas"]["EffectiveOptions"];
+        };
+        TranslationProviderInfo: {
+            id: string;
+            name: string;
+            /**
+             * @description mock = tiruan (BUKAN terjemahan nyata); local = loopback; remote = teks dikirim lewat jaringan
+             * @enum {string}
+             */
+            kind: "mock" | "local" | "remote";
+            supports_auto_detect: boolean;
+            max_batch_items: number;
+            max_batch_chars: number;
+            /** @description Kosong = tidak dibatasi */
+            languages: string[];
+        };
+        TranslationStatus: {
+            configured: boolean;
+            available: boolean;
+            provider: components["schemas"]["TranslationProviderInfo"] | null;
+            reason: string | null;
+        };
+        /** @enum {string} */
+        SegmentStatus: "pending" | "ok" | "failed";
+        TranslatedSegment: {
+            id: number;
+            /** Format: uuid */
+            video_id: string;
+            /** @description Detik */
+            start: number;
+            end: number;
+            /** @description Teks asli (tidak pernah dihapus) */
+            text: string;
+            translation: string | null;
+            status: components["schemas"]["SegmentStatus"];
+            error: string | null;
+            source_language: string;
+            target_language: string;
+            provider: string;
+        };
+        Translation: {
+            schema_version: number;
+            /** Format: uuid */
+            video_id: string;
+            source_language: string;
+            target_language: string;
+            provider: string;
+            /** @description Hash isi transkrip sumber; terjemahan hanya berlaku bila transkrip sama persis */
+            transcript_fingerprint: string;
+            created_at: number;
+            updated_at: number;
+            segments: components["schemas"]["TranslatedSegment"][];
+        };
+        TranslationInfo: {
+            source_language: string;
+            target_language: string;
+            provider: string;
+            segment_count: number;
+            translated_count: number;
+            failed_count: number;
+            updated_at: number;
         };
         EffectiveOptions: components["schemas"]["ProcessingOptions"] & {
             playback_mode: components["schemas"]["PlaybackMode"];
@@ -1593,6 +2111,10 @@ export interface components {
             source_url: string | null;
             /** @description Ringkasan transkrip bila sudah dibuat */
             transcript: components["schemas"]["TranscriptInfo"] | null;
+            /** @description Override pengaturan per video (null = ikuti global) */
+            overrides: components["schemas"]["VideoOverrides"] | null;
+            /** @description Ringkasan terjemahan per bahasa tujuan */
+            translations: components["schemas"]["TranslationInfo"][];
         };
         Job: {
             /** Format: uuid */

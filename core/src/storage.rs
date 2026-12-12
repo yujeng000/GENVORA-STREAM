@@ -1,5 +1,10 @@
 //! Penyimpanan di filesystem. File asli ditulis sekali dan tidak pernah diubah.
-use crate::{media::MediaInfo, options::ProcessingOptions, transcript::{Transcript, TranscriptInfo}};
+use crate::{
+    media::MediaInfo,
+    options::{valid_language, ProcessingOptions, VideoOverrides},
+    transcript::{Transcript, TranscriptInfo},
+    translate::{Translation, TranslationInfo},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -31,6 +36,12 @@ pub struct MediaRecord {
     /// Tautan asal bila video diimpor dari URL.
     #[serde(default)]
     pub source_url: Option<String>,
+    /// Override pengaturan per video (v0.4). None = ikuti pengaturan global sepenuhnya.
+    #[serde(default)]
+    pub overrides: Option<VideoOverrides>,
+    /// Ringkasan terjemahan per bahasa tujuan (isi lengkap di storage/subtitles/<id>/translation.<lang>.json).
+    #[serde(default)]
+    pub translations: Vec<TranslationInfo>,
 }
 
 pub struct Storage {
@@ -152,6 +163,38 @@ impl Storage {
         match fs::read(self.transcript_path(id)).await {
             Ok(b) => Ok(serde_json::from_slice(&b).ok()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn translation_path(&self, id: Uuid, lang: &str) -> io::Result<PathBuf> {
+        // valid_language hanya mengizinkan huruf/angka/'-' sehingga aman dipakai sebagai bagian nama berkas.
+        if !valid_language(lang) || lang != lang.to_ascii_lowercase() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "kode bahasa tidak valid"));
+        }
+        Ok(self.subtitle_dir(id).join(format!("translation.{lang}.json")))
+    }
+
+    pub async fn save_translation(&self, t: &Translation) -> io::Result<()> {
+        let path = self.translation_path(t.video_id, &t.target_language)?;
+        fs::create_dir_all(self.subtitle_dir(t.video_id)).await?;
+        let bytes = serde_json::to_vec(t).map_err(io::Error::other)?;
+        write_atomic(&path, &bytes).await
+    }
+
+    /// Berkas apa adanya; keberlakuannya terhadap transkrip diperiksa pemanggil (`Translation::is_valid_for`).
+    pub async fn load_translation(&self, id: Uuid, lang: &str) -> io::Result<Option<Translation>> {
+        match fs::read(self.translation_path(id, lang)?).await {
+            Ok(b) => Ok(serde_json::from_slice(&b).ok()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn delete_translation(&self, id: Uuid, lang: &str) -> io::Result<bool> {
+        match fs::remove_file(self.translation_path(id, lang)?).await {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
         }
     }

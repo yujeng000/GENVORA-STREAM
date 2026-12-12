@@ -88,7 +88,7 @@ export function TrackLanes() {
         <span>
           Mode putar: <strong>{MODE_LABEL[effective.playback_mode]}</strong>
         </span>
-        <span className="muted">Mesin terjemahan hadir di v0.4 dan dubbing di v0.5. Pilihan Anda sudah tersimpan.</span>
+        <span className="muted">Dubbing hadir di v0.5; pilihan Anda sudah tersimpan.</span>
       </footer>
       {error && (
         <p className="alert" role="alert">
