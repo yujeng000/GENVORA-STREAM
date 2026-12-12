@@ -334,6 +334,129 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/relay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Buat sesi relay untuk memutar HLS/MP4 lewat server (opt-in, GENVORA_RELAY_ENABLED=1). Mengatasi CORS dan sumber yang mewajibkan Referer. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["RelayRequest"];
+                };
+            };
+            responses: {
+                /** @description Sesi dibuat; play_url dipakai sebagai sumber pemutar */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RelaySession"];
+                    };
+                };
+                /** @description URL/header tidak valid atau alamat diblokir */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Relay tidak diaktifkan */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/relay/{id}/x": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dipakai pemutar saja: mengambil playlist/segmen yang URL-nya ditandatangani server (query u dan s). Playlist ditulis ulang agar semua URL lewat relay. */
+        get: {
+            parameters: {
+                query: {
+                    /** @description URL sumber (base64url) */
+                    u: string;
+                    /** @description Tanda tangan HMAC-SHA256 */
+                    s: string;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Playlist atau potongan media */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Sebagian (Range) */
+                206: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Tanda tangan tidak cocok */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Sesi tidak ada atau berakhir */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Sumber menolak */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources/import": {
         parameters: {
             query?: never;
@@ -1343,6 +1466,8 @@ export interface components {
             reason: string | null;
         };
         Features: {
+            /** @description Relay HLS/MP4 lewat server diaktifkan */
+            relay: boolean;
             /** @description Ekstraksi dan impor yt-dlp diaktifkan di server */
             ytdlp: boolean;
             /** @description Biner yt-dlp ditemukan dan berjalan (hanya dicek bila ytdlp aktif) */
@@ -1403,7 +1528,27 @@ export interface components {
             normalized_url: string | null;
             reason: string | null;
         };
+        RelayRequest: {
+            url: string;
+            /** @description URL http(s); dikirim sebagai header Referer ke sumber */
+            referer?: string | null;
+            user_agent?: string | null;
+            /**
+             * @description Kosong = ditebak dari ekstensi
+             * @enum {string|null}
+             */
+            kind?: "hls" | "direct" | null;
+        };
+        RelaySession: {
+            id: string;
+            /** @description URL relatif ke origin yang sama */
+            play_url: string;
+            kind: components["schemas"]["SourceKind"];
+        };
         ResolvedSource: {
+            /** @description Referer yang diminta sumber (untuk relay) */
+            referer: string | null;
+            user_agent: string | null;
             title: string | null;
             duration_secs: number | null;
             stream_url: string;

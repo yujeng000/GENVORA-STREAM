@@ -201,3 +201,6 @@ select:disabled { opacity: 0.5; }
 .check { display: flex; gap: 0.65rem; align-items: flex-start; max-width: 62ch; line-height: 1.4; }
 .check input { margin-top: 0.25rem; width: 1.1rem; height: 1.1rem; flex: none; }
 .import-status { width: 100%; }
+
+.relay-opts { margin-top: 0.5rem; }
+.relay-opts input { width: 100%; margin: 0.25rem 0; }

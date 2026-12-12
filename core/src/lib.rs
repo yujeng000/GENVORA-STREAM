@@ -9,6 +9,7 @@ pub mod importer;
 pub mod jobs;
 pub mod media;
 pub mod options;
+pub mod relay;
 pub mod sources;
 pub mod storage;
 pub mod transcode;
@@ -36,6 +37,8 @@ pub struct AppState {
     /// Satu transkripsi pada satu waktu.
     pub engine_gate: Arc<tokio::sync::Semaphore>,
     /// Cache singkat status terpasangnya yt-dlp (menjalankan --version tidak murah).
+    /// Relay HLS/MP4 (opt-in).
+    pub relay: relay::Relay,
     pub ytdlp_probe: Mutex<Option<(std::time::Instant, bool)>>,
     /// id upload tus yang sedang menerima PATCH (mencegah dua PATCH bersamaan).
     pub tus_busy: Mutex<HashSet<Uuid>>,
@@ -60,6 +63,7 @@ pub async fn build_app(config: config::Config) -> std::io::Result<Router> {
     let options = RwLock::new(storage.load_options().await);
 
     let engine = config.engine_url.as_deref().map(engine::EngineClient::from_url).transpose().map_err(std::io::Error::other)?;
+    let relay = relay::Relay::new(config.allow_private_urls).map_err(std::io::Error::other)?;
     let state: SharedState = Arc::new(AppState {
         config,
         storage,
@@ -69,6 +73,7 @@ pub async fn build_app(config: config::Config) -> std::io::Result<Router> {
         auth,
         engine,
         engine_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+        relay,
         ytdlp_probe: Mutex::new(None),
         tus_busy: Mutex::new(HashSet::new()),
     });

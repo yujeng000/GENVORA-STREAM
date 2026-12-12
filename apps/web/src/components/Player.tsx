@@ -19,6 +19,7 @@ export function Player({ src, kind = 'direct', subtitle, videoRef, onTime }: Pro
   const own = useRef<HTMLVideoElement>(null);
   const ref = videoRef ?? own;
   const [error, setError] = useState<string | null>(null);
+  const relayed = src.startsWith('/api/relay/');
 
   useEffect(() => {
     const video = ref.current;
@@ -37,7 +38,7 @@ export function Player({ src, kind = 'direct', subtitle, videoRef, onTime }: Pro
         const h = new Hls();
         hls = h;
         h.on(Hls.Events.ERROR, (_e, data) => {
-          if (data.fatal) setError('Stream HLS gagal dimuat. Server sumber mungkin memblokir akses dari situs ini (CORS) atau tautan sudah kedaluwarsa.');
+          if (data.fatal) setError(relayed ? 'Stream HLS gagal dimuat lewat relay. Tautan mungkin sudah kedaluwarsa, atau sumber menolak akses (Referer, login, atau pembatasan IP).' : 'Stream HLS gagal dimuat. Server sumber mungkin memblokir akses dari situs ini (CORS) atau tautan sudah kedaluwarsa. Coba aktifkan relay server (GENVORA_RELAY_ENABLED=1).');
         });
         h.loadSource(src);
         h.attachMedia(video);
@@ -51,7 +52,7 @@ export function Player({ src, kind = 'direct', subtitle, videoRef, onTime }: Pro
       video.removeAttribute('src');
       video.load();
     };
-  }, [src, kind, ref]);
+  }, [src, kind, ref, relayed]);
 
   return (
     <div className="stage">
@@ -62,7 +63,7 @@ export function Player({ src, kind = 'direct', subtitle, videoRef, onTime }: Pro
         preload="metadata"
         crossOrigin={undefined}
         onTimeUpdate={(e) => onTime?.(e.currentTarget.currentTime)}
-        onError={() => kind === 'direct' && setError('Video tidak dapat diputar di browser ini. Format atau codec-nya mungkin tidak didukung, atau tautan tidak dapat diakses.')}
+        onError={() => kind === 'direct' && setError(relayed ? 'Video tidak dapat diputar lewat relay. Format atau codec-nya mungkin tidak didukung, atau sumber menolak akses.' : 'Video tidak dapat diputar di browser ini. Format atau codec-nya mungkin tidak didukung, atau tautan tidak dapat diakses.')}
       >
         {subtitle && <track key={subtitle.src} kind="subtitles" src={subtitle.src} srcLang={subtitle.lang} label={subtitle.label} default />}
       </video>

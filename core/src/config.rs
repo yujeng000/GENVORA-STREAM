@@ -21,6 +21,8 @@ pub struct Config {
     pub engine_url: Option<String>,
     /// Otomatis membuat transkrip setelah upload (bila mesin ada dan subtitle tidak dimatikan).
     pub auto_transcribe: bool,
+    /// Relay HLS/MP4 lewat server (mengatasi CORS/Referer). Mati secara default.
+    pub relay_enabled: bool,
     pub ytdlp_enabled: bool,
     pub ytdlp_bin: String,
     /// Batas durasi video yang boleh diimpor dari tautan (menit).
@@ -48,6 +50,7 @@ impl Config {
             auto_prepare: true,
             engine_url: None,
             auto_transcribe: false,
+            relay_enabled: false,
             ytdlp_enabled: false,
             ytdlp_bin: "yt-dlp".into(),
             import_max_minutes: 180,
@@ -101,6 +104,7 @@ impl Config {
             crate::engine::EngineClient::from_url(u)?;
         }
         c.auto_transcribe = flag("GENVORA_AUTO_TRANSCRIBE", false);
+        c.relay_enabled = flag("GENVORA_RELAY_ENABLED", false);
         c.ytdlp_enabled = flag("GENVORA_YTDLP_ENABLED", false);
         c.ytdlp_bin = get("GENVORA_YTDLP_BIN").unwrap_or_else(|| "yt-dlp".into());
         c.import_max_minutes = num("GENVORA_IMPORT_MAX_MINUTES")?.unwrap_or(180).clamp(1, 24 * 60);

@@ -56,6 +56,27 @@ paths:
         '400': { description: URL tidak valid atau diblokir }
         '415': { description: Sumber tidak dapat diekstrak }
         '501': { description: Fitur tidak diaktifkan }
+  /api/relay:
+    post:
+      summary: Buat sesi relay untuk memutar HLS/MP4 lewat server (opt-in, GENVORA_RELAY_ENABLED=1). Mengatasi CORS dan sumber yang mewajibkan Referer.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/RelayRequest' } } } }
+      responses:
+        '200': { description: Sesi dibuat; play_url dipakai sebagai sumber pemutar, content: { application/json: { schema: { $ref: '#/components/schemas/RelaySession' } } } }
+        '400': { description: URL/header tidak valid atau alamat diblokir }
+        '501': { description: Relay tidak diaktifkan }
+  /api/relay/{id}/x:
+    get:
+      summary: "Dipakai pemutar saja: mengambil playlist/segmen yang URL-nya ditandatangani server (query u dan s). Playlist ditulis ulang agar semua URL lewat relay."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: u, in: query, required: true, schema: { type: string }, description: URL sumber (base64url) }
+        - { name: s, in: query, required: true, schema: { type: string }, description: Tanda tangan HMAC-SHA256 }
+      responses:
+        '200': { description: Playlist atau potongan media }
+        '206': { description: Sebagian (Range) }
+        '403': { description: Tanda tangan tidak cocok }
+        '404': { description: Sesi tidak ada atau berakhir }
+        '502': { description: Sumber menolak, kedaluwarsa, atau bukan playlist valid }
   /api/sources/import:
     post:
       summary: Impor video dari tautan ke Pustaka lewat yt-dlp (opt-in). Pengguna wajib menyatakan berhak mengunduh.
@@ -214,8 +235,9 @@ components:
         reason: { type: [string, 'null'], description: Alasan bila tidak tersedia }
     Features:
       type: object
-      required: [ytdlp, ytdlp_installed, auth_required, transcription]
+      required: [ytdlp, ytdlp_installed, relay, auth_required, transcription]
       properties:
+        relay: { type: boolean, description: Relay HLS/MP4 lewat server diaktifkan }
         ytdlp: { type: boolean, description: Ekstraksi dan impor yt-dlp diaktifkan di server }
         ytdlp_installed: { type: boolean, description: Biner yt-dlp ditemukan dan berjalan (hanya dicek bila ytdlp aktif) }
         auth_required: { type: boolean }
@@ -284,10 +306,27 @@ components:
         kind: { oneOf: [{ $ref: '#/components/schemas/SourceKind' }, { type: 'null' }] }
         normalized_url: { type: [string, 'null'] }
         reason: { type: [string, 'null'] }
+    RelayRequest:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string }
+        referer: { type: [string, 'null'], description: 'URL http(s); dikirim sebagai header Referer ke sumber' }
+        user_agent: { type: [string, 'null'] }
+        kind: { type: [string, 'null'], enum: [hls, direct, null], description: Kosong = ditebak dari ekstensi }
+    RelaySession:
+      type: object
+      required: [id, play_url, kind]
+      properties:
+        id: { type: string }
+        play_url: { type: string, description: URL relatif ke origin yang sama }
+        kind: { $ref: '#/components/schemas/SourceKind' }
     ResolvedSource:
       type: object
-      required: [title, duration_secs, stream_url, kind, note]
+      required: [title, duration_secs, stream_url, kind, note, referer, user_agent]
       properties:
+        referer: { type: [string, 'null'], description: Referer yang diminta sumber (untuk relay) }
+        user_agent: { type: [string, 'null'] }
         title: { type: [string, 'null'] }
         duration_secs: { type: [number, 'null'] }
         stream_url: { type: string }

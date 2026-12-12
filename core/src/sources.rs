@@ -19,12 +19,20 @@ pub struct Resolved {
     pub stream_url: String,
     pub kind: SourceKind,
     pub note: Option<String>,
+    /// Header yang diminta sumber (tanpa cookie/otorisasi); dipakai relay agar CDN mau melayani.
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+fn header_of(f: &Value, name: &str) -> Option<String> {
+    f["http_headers"].as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).and_then(|(_, v)| v.as_str()).map(str::to_string)
 }
 
 pub fn pick_format(info: &Value) -> Result<Resolved, String> {
     let title = info["title"].as_str().map(str::to_string);
     let duration_secs = info["duration"].as_f64();
-    let has = |f: &Value, k: &str| f[k].as_str().map(|s| s != "none").unwrap_or(false);
+    // Info codec sering kosong (null) pada situs generik; hanya "none" yang pasti berarti tidak ada trek itu.
+    let has = |f: &Value, k: &str| f[k].as_str() != Some("none");
 
     // 1) progressive dengan audio+video, MP4/WebM, tertinggi <= 1080p
     let mut best: Option<(&Value, u64)> = None;
@@ -43,21 +51,21 @@ pub fn pick_format(info: &Value) -> Result<Resolved, String> {
     let needs_headers = |f: &Value| f["http_headers"].as_object().map(|h| h.keys().any(|k| k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("authorization"))).unwrap_or(false);
     if let Some((f, _)) = best {
         let note = needs_headers(f).then(|| "Sumber meminta header khusus; pemutaran di browser mungkin gagal.".to_string());
-        return Ok(Resolved { title, duration_secs, stream_url: f["url"].as_str().unwrap().to_string(), kind: SourceKind::Direct, note });
+        return Ok(Resolved { title, duration_secs, stream_url: f["url"].as_str().unwrap().to_string(), kind: SourceKind::Direct, note, referer: header_of(f, "referer"), user_agent: header_of(f, "user-agent") });
     }
     // 2) HLS
     if let Some(formats) = info["formats"].as_array() {
         for f in formats.iter().rev() {
-            if f["protocol"].as_str().map(|p| p.starts_with("m3u8")).unwrap_or(false) && has(f, "vcodec") && f["url"].is_string() {
+            if f["protocol"].as_str().map(|p| p.starts_with("m3u8")).unwrap_or(false) && has(f, "vcodec") && has(f, "acodec") && f["url"].is_string() {
                 let note = needs_headers(f).then(|| "Sumber meminta header khusus; pemutaran di browser mungkin gagal.".to_string());
-                return Ok(Resolved { title, duration_secs, stream_url: f["url"].as_str().unwrap().to_string(), kind: SourceKind::Hls, note });
+                return Ok(Resolved { title, duration_secs, stream_url: f["url"].as_str().unwrap().to_string(), kind: SourceKind::Hls, note, referer: header_of(f, "referer"), user_agent: header_of(f, "user-agent") });
             }
         }
     }
     // 3) satu URL langsung di level atas
     if let Some(u) = info["url"].as_str() {
         if u.starts_with("http") && matches!(info["ext"].as_str(), Some("mp4") | Some("webm")) {
-            return Ok(Resolved { title, duration_secs, stream_url: u.to_string(), kind: SourceKind::Direct, note: None });
+            return Ok(Resolved { title, duration_secs, stream_url: u.to_string(), kind: SourceKind::Direct, note: None, referer: header_of(info, "referer"), user_agent: header_of(info, "user-agent") });
         }
     }
     Err("Tidak ada format yang dapat diputar langsung di browser (mis. video dan audio terpisah, atau perlu login/DRM).".into())
@@ -69,10 +77,17 @@ pub async fn fetch_info(bin: &str, url: &str) -> Result<Value, String> {
     cmd.args(["--ignore-config", "--no-playlist", "--no-warnings", "--skip-download", "--socket-timeout", "10", "-J", "--", url])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("yt-dlp tidak dapat dijalankan: {e}"))?;
     let mut out = child.stdout.take().expect("stdout piped");
+    let mut errp = child.stderr.take().expect("stderr piped");
+    // stderr dibaca bersamaan agar pipa tidak penuh dan penyebab kegagalan tidak hilang
+    let err_task = tokio::spawn(async move {
+        let mut b = Vec::new();
+        let _ = (&mut errp).take(16 * 1024).read_to_end(&mut b).await;
+        String::from_utf8_lossy(&b).to_string()
+    });
     let work = async {
         let mut buf = Vec::new();
         (&mut out).take(MAX_JSON_BYTES + 1).read_to_end(&mut buf).await.map_err(|e| e.to_string())?;
@@ -80,11 +95,15 @@ pub async fn fetch_info(bin: &str, url: &str) -> Result<Value, String> {
         Ok::<_, String>((buf, status))
     };
     let (buf, status) = tokio::time::timeout(Duration::from_secs(45), work).await.map_err(|_| "yt-dlp terlalu lama (timeout)".to_string())??;
+    let stderr_text = err_task.await.unwrap_or_default();
     if buf.len() as u64 > MAX_JSON_BYTES {
         return Err("Respons yt-dlp terlalu besar".into());
     }
     if !status.success() {
-        return Err("Sumber ini tidak dapat diekstrak (tidak didukung, privat, atau memerlukan login).".into());
+        // Detail mentah yt-dlp tidak dikirim ke klien (disengaja, ada tesnya), tetapi dicatat di log server
+        // agar penyebab kegagalan tetap bisa ditelusuri.
+        tracing::warn!("yt-dlp gagal: {}", crate::importer::error_hint(&stderr_text));
+        return Err("Sumber ini tidak dapat diekstrak (tidak didukung, privat, atau memerlukan login). Lihat log server untuk detail.".into());
     }
     serde_json::from_slice(&buf).map_err(|_| "Output yt-dlp tidak valid".to_string())
 }
@@ -126,5 +145,31 @@ mod tests {
             {"protocol":"https","ext":"mp4","vcodec":"avc1","acodec":"none","url":"https://x/v.mp4"},
             {"protocol":"https","ext":"m4a","vcodec":"none","acodec":"mp4a","url":"https://x/a.m4a"}]});
         assert!(pick_format(&v).is_err());
+    }
+
+    #[test]
+    fn accepts_formats_without_codec_info() {
+        let mp4 = json!({"formats":[{"protocol":"https","ext":"mp4","url":"https://x/a.mp4"}]});
+        assert_eq!(pick_format(&mp4).unwrap().kind, SourceKind::Direct);
+        let hls = json!({"formats":[{"protocol":"m3u8_native","ext":"mp4","vcodec":null,"acodec":null,"url":"https://x/a.m3u8"}]});
+        assert_eq!(pick_format(&hls).unwrap().kind, SourceKind::Hls);
+    }
+
+    #[test]
+    fn rejects_video_only_or_audio_only_hls() {
+        let v = json!({"formats":[
+            {"protocol":"m3u8_native","vcodec":"avc1","acodec":"none","url":"https://x/v.m3u8"},
+            {"protocol":"m3u8_native","vcodec":"none","acodec":"mp4a","url":"https://x/a.m3u8"}]});
+        assert!(pick_format(&v).is_err());
+    }
+
+    #[test]
+    fn exposes_referer_and_user_agent_but_not_cookies() {
+        let v = json!({"formats":[{"protocol":"m3u8_native","vcodec":"avc1","acodec":"mp4a","url":"https://x/a.m3u8",
+            "http_headers":{"Referer":"https://site.example/watch","User-Agent":"UA/1","Cookie":"a=b"}}]});
+        let r = pick_format(&v).unwrap();
+        assert_eq!(r.referer.as_deref(), Some("https://site.example/watch"));
+        assert_eq!(r.user_agent.as_deref(), Some("UA/1"));
+        assert!(!serde_json::to_string(&r).unwrap().contains("a=b"));
     }
 }

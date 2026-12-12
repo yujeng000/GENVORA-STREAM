@@ -99,7 +99,7 @@ Yang berjalan di v0.2:
   - Ditolak sebelum mengunduh: siaran langsung, video lebih panjang dari batas, URL yang mengarah ke jaringan privat. Hasil unduhan divalidasi isinya (FFprobe) seperti upload. Tidak ada dukungan cookie/login, jadi video privat, berumur-terbatas, atau yang meminta verifikasi "bukan robot" akan gagal dengan pesan dari yt-dlp.
   - Situs besar sering mengubah pertahanannya sehingga yt-dlp perlu diperbarui (`pip install -U yt-dlp`). Kegagalan unduhan dari situs tertentu adalah hal yang wajar dan bukan bug aplikasi.
 - **TeraBox**: **tidak diimplementasikan**, karena belum ada metode akses yang sah dan stabil (lihat `providers/terabox/README.md`).
-- Proxy HLS: belum dibuat; tidak dibutuhkan selama server sumber mengizinkan CORS.
+- **Relay HLS/MP4 (opt-in)**: dengan `GENVORA_RELAY_ENABLED=1`, backend mengambil playlist dan segmen dari sumber lalu meneruskannya ke browser tanpa menyimpan ke disk. Ini mengatasi sumber yang memblokir CORS atau mewajibkan `Referer` (opsional diisi di halaman Streaming; yt-dlp juga mengisinya otomatis). Tidak mengatasi tautan kedaluwarsa, DRM, login, atau blokir berdasarkan IP. Playlist ditulis ulang dan setiap URL ditandatangani HMAC, sehingga relay bukan proxy terbuka.
 
 ### B. Local Video Upload
 Pengguna memilih/menyeret file video lewat browser.
@@ -175,7 +175,7 @@ Rust + Axum, **satu crate** `core/` (modular monolith). Modul sebagai file/modul
 | `url_guard` (Source Manager) | Validasi URL, anti-SSRF | ✅ v0.1 (adapter v0.2) |
 | `upload` | Upload multipart streaming, validasi isi file, simpan | ✅ v0.1 |
 | `media` | FFprobe, aturan kompatibilitas browser | ✅ v0.1 |
-| streaming (di `api`) | Stream file dengan HTTP Range | ✅ v0.1 (HLS/proxy v0.2) |
+| streaming (di `api`) | Stream file dengan HTTP Range | ✅ v0.1 (relay HLS opt-in) |
 | `storage` (Storage + History Manager) | File, metadata, riwayat | ✅ v0.1 |
 | `options` | Saklar terjemahan/dubbing | ✅ v0.1 |
 | `jobs` + `worker` + `transcode` (Job Manager) | Antrean persisten (SQLite), progres, batal/ulang, event SSE, konversi FFmpeg | ✅ v0.2 |
@@ -262,6 +262,7 @@ Sudah diterapkan di v0.1:
 
 Keterbatasan yang perlu Anda ketahui:
 - Rate limit login bersifat **global**, bukan per klien: pihak luar bisa sengaja memicu blokir 10 menit. Dapat diperbaiki bila ada reverse proxy tepercaya untuk membaca IP klien.
+- **Relay HLS/MP4** (`GENVORA_RELAY_ENABLED=1`) membuat server mengambil URL luar, jadi risikonya SSRF. Mitigasi: setiap hop (termasuk redirect) divalidasi, resolver DNS membuang alamat privat saat koneksi (anti DNS rebinding), proxy sistem dimatikan, hanya URL bertanda tangan HMAC yang bisa diminta, respons non-media dipaksa `application/octet-stream`, dan ada batas sesi, ukuran, serta permintaan paralel. Gunakan hanya untuk sumber yang memang boleh Anda putar.
 - **yt-dlp mengikuti redirect sendiri**; hanya URL awal yang divalidasi anti-SSRF. Karena itu fitur ini opt-in. Pin IP hasil resolve belum ada.
 - Impor dari tautan: URL dipakai sebagai argumen setelah `--` (tanpa shell), durasi/ukuran/resolusi dibatasi, file hasil dicek isinya, folder unduhan sementara dibersihkan (juga saat gagal, dibatalkan, atau server mati). Job impor berjalan di antrean yang sama dengan job lain (`GENVORA_JOB_CONCURRENCY`), jadi satu impor panjang dapat menahan job lain bila konkurensi 1.
 - Mode `GENVORA_ALLOW_PRIVATE_URLS=1` mematikan perlindungan SSRF; hanya untuk pengembangan/test.
@@ -289,7 +290,7 @@ Repo, struktur modular, UI, backend, kontrak API, player URL langsung/HLS, uploa
 ### v0.2: Sumber Video dan Pondasi Job ✅
 Job Manager + SQLite + status real-time (SSE), autentikasi kata sandi, remux/transcode FFmpeg otomatis, upload resumable (tus), codegen tipe TypeScript dari OpenAPI (dengan test penjaga kontrak), yt-dlp opt-in, dan test URL langsung.
 
-Tidak dikerjakan (disengaja): adapter TeraBox (tidak ada akses sah yang stabil) dan proxy HLS (belum dibutuhkan). Lihat `docs/V0.2_NEXT_STEPS.md`.
+Tidak dikerjakan (disengaja): adapter TeraBox (tidak ada akses sah yang stabil). Relay HLS tersedia sebagai opt-in. Lihat `docs/V0.2_NEXT_STEPS.md`.
 
 ### v0.3.1: Impor dari tautan ✅
 Jenis job `import_url`, endpoint `POST /api/sources/import`, tombol Impor ke Pustaka (dengan konfirmasi hak), progres unduhan, pembatalan, pembersihan, `source_url` pada media, serta batas durasi/resolusi/ukuran. Dikerjakan sebelum terjemahan agar video dari tautan ikut mendapat transkripsi dan terjemahan.
@@ -383,4 +384,4 @@ Berjalan dan teruji: semua fitur v0.2 ditambah transkripsi end-to-end. Impor dar
 
 **Yang belum terbukti (dua hal):** (1) yt-dlp asli terhadap situs sungguhan: alur impor diuji dengan skrip yang meniru CLI yt-dlp, jadi kompatibilitas argumen, format keluaran progres, dan perilaku situs tertentu (termasuk YouTube) belum diverifikasi; (2) mesin Whisper asli dengan model nyata. Di lingkungan pengembangan model tidak bisa diunduh, jadi pipeline diuji dengan mesin `--fake` (protokol, pembatalan, keamanan, dan UI identik) dan adapter faster-whisper diuji terhadap modul palsu. Yang masih mungkin salah hanya hal yang bergantung pada model: kualitas hasil, kecepatan di perangkat Anda, memori, dan perilaku `vad_filter`. Coba satu video berbicara pendek lebih dulu.
 
-Batasan yang disengaja: satu pengguna, rate limit login global, yt-dlp hanya memvalidasi URL awal (opt-in), konversi menggandakan pemakaian disk, metadata media sidecar JSON, transkrip belum bisa diedit, belum ada terjemahan/dubbing (v0.4–v0.5), TeraBox dan proxy HLS tidak dikerjakan.
+Batasan yang disengaja: satu pengguna, rate limit login global, yt-dlp hanya memvalidasi URL awal (opt-in), konversi menggandakan pemakaian disk, metadata media sidecar JSON, transkrip belum bisa diedit, belum ada terjemahan/dubbing (v0.4–v0.5), TeraBox tidak dikerjakan; relay HLS hanya opt-in.

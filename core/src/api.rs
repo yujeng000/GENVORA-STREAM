@@ -5,7 +5,7 @@ use crate::{
     jobs::{Job, JobKind},
     media,
     options::{EffectiveOptions, ProcessingOptions},
-    sources, transcript, tus, upload,
+    relay, sources, transcript, tus, upload,
     storage::MediaRecord,
     url_guard, SharedState,
 };
@@ -62,6 +62,8 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/sources/validate", post(validate_source))
         .route("/api/sources/resolve", post(resolve_source))
         .route("/api/sources/import", post(import_source))
+        .route("/api/relay", post(relay::create))
+        .route("/api/relay/:id/x", get(relay::fetch))
         .route("/api/media", get(list_media))
         .route("/api/media/:id", get(get_media).delete(delete_media))
         .route("/api/media/:id/stream", get(stream_media))
@@ -144,6 +146,7 @@ async fn health(State(st): State<SharedState>) -> Json<serde_json::Value> {
         "max_upload_bytes": st.config.max_upload_bytes,
         "features": {
             "ytdlp": st.config.ytdlp_enabled,
+            "relay": st.config.relay_enabled,
             "ytdlp_installed": ytdlp_installed(&st).await,
             "auth_required": st.auth.required(),
             "transcription": transcription_status(&st).await,

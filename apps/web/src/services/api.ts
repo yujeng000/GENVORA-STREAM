@@ -1,4 +1,4 @@
-import type { AuthState, Health, Job, MediaRecord, ProcessingOptions, ResolvedSource, SettingsResponse, SourceCheck, Transcript } from '../types';
+import type { AuthState, Health, Job, MediaRecord, ProcessingOptions, RelayRequest, RelaySession, ResolvedSource, SettingsResponse, SourceCheck, Transcript } from '../types';
 
 export class ApiError extends Error {
   status: number;
@@ -51,6 +51,7 @@ export const api = {
   putSettings: (o: ProcessingOptions) => request<SettingsResponse>('/settings', json('PUT', o)),
   validateSource: (url: string) => request<SourceCheck>('/sources/validate', json('POST', { url })),
   resolveSource: (url: string) => request<ResolvedSource>('/sources/resolve', json('POST', { url })),
+  createRelay: (body: RelayRequest) => request<RelaySession>('/relay', json('POST', body)),
   listMedia: () => request<{ items: MediaRecord[] }>('/media').then((r) => r.items),
   getMedia: (id: string) => request<MediaRecord>(`/media/${enc(id)}`),
   deleteMedia: (id: string) => request<void>(`/media/${enc(id)}`, { method: 'DELETE' }),
