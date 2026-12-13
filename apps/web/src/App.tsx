@@ -12,7 +12,6 @@ import { Upload } from './pages/Upload';
 import { Watch } from './pages/Watch';
 
 const LATER = [
-  { to: '/soon/dubbing', label: 'Dubbing', v: 'v0.5' },
   { to: '/soon/providers', label: 'Provider', v: 'v0.6' },
 ];
 

@@ -101,7 +101,7 @@ export function Streaming() {
   return (
     <>
       <h1>Streaming online</h1>
-      <p className="lead">Tempel tautan langsung ke file video (MP4, WebM) atau playlist HLS (.m3u8) untuk ditonton. Jika server mengaktifkan relay, HLS diputar lewat server sehingga tidak terhalang CORS. Untuk transkripsi dan terjemahan, impor videonya ke Pustaka.</p>
+      <p className="lead">Tempel tautan langsung ke file video (MP4, WebM) atau playlist HLS (.m3u8) untuk ditonton. Jika server mengaktifkan relay, HLS diputar lewat server sehingga tidak terhalang CORS. Untuk transkripsi, terjemahan, dan dubbing, impor videonya ke Pustaka.</p>
 
       <form className="url-form" onSubmit={submit}>
         <label htmlFor="url">Tautan video</label>
@@ -158,7 +158,7 @@ export function Streaming() {
       <section className="block import-box" aria-label="Impor ke Pustaka">
         <h2>Impor ke Pustaka</h2>
         <p className="muted">
-          Server mengunduh videonya (suara dan gambar digabung) lalu menyimpannya seperti video yang diunggah, sehingga bisa dikonversi, ditranskripsi, dan nanti diterjemahkan.
+          Server mengunduh videonya (suara dan gambar digabung) lalu menyimpannya seperti video yang diunggah, sehingga bisa dikonversi, ditranskripsi, diterjemahkan, dan didubbing.
         </p>
         {!ytdlp && (
           <p className="muted">

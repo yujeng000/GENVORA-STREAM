@@ -1,7 +1,6 @@
 import { Link, useParams } from 'react-router-dom';
 
 const INFO: Record<string, { title: string; v: string; text: string }> = {
-  dubbing: { title: 'Dubbing AI', v: 'v0.5', text: 'Suara dubbing dari hasil terjemahan dan disinkronkan dengan video. Saklarnya sudah bisa Anda atur sekarang.' },
   providers: { title: 'Provider', v: 'v0.6', text: 'Pilihan layanan terjemahan dan TTS, termasuk yang berjalan lokal.' },
 };
 

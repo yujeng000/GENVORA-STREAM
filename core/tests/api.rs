@@ -117,7 +117,10 @@ async fn openapi_documents_every_route() {
         "/api/sources/resolve", "/api/sources/import", "/api/uploads", "/api/tus", "/api/tus/{id}", "/api/media", "/api/media/{id}",
         "/api/media/{id}/stream", "/api/media/{id}/prepare", "/api/media/{id}/transcribe", "/api/media/{id}/transcript",
         "/api/media/{id}/transcript.vtt", "/api/media/{id}/transcript.srt", "/api/jobs", "/api/jobs/{id}", "/api/jobs/{id}/cancel",
-        "/api/jobs/{id}/retry", "/api/events",
+        "/api/jobs/{id}/retry", "/api/events", "/api/relay", "/api/relay/{id}/x",
+        "/api/media/{id}/settings", "/api/media/{id}/translate", "/api/media/{id}/translation",
+        "/api/media/{id}/subtitle.vtt", "/api/media/{id}/subtitle.srt", "/api/translation",
+        "/api/media/{id}/dub", "/api/media/{id}/dubbing", "/api/media/{id}/dubbing/audio", "/api/tts",
     ] {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");
     }

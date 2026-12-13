@@ -14,20 +14,26 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Memecah `http://host:port` (tanpa path/userinfo). Mengembalikan (host:port, apakah loopback).
 pub fn parse_base_url(url: &str) -> Result<(String, bool), String> {
+    parse_base_url_var(url, "GENVORA_TRANSLATION_URL")
+}
+
+/// Seperti [`parse_base_url`], tetapi pesan error menyebut variabel konfigurasi pemanggil
+/// (dipakai juga adapter TTS lokal agar aturannya persis sama).
+pub fn parse_base_url_var(url: &str, var: &str) -> Result<(String, bool), String> {
     let t = url.trim();
     if t.starts_with("https://") {
-        return Err("GENVORA_TRANSLATION_URL: HTTPS belum didukung. Gunakan instance lokal (http://127.0.0.1:5000) atau reverse proxy lokal.".into());
+        return Err(format!("{var}: HTTPS belum didukung. Gunakan instance lokal (http://127.0.0.1:<port>) atau reverse proxy lokal."));
     }
-    let rest = t.strip_prefix("http://").ok_or("GENVORA_TRANSLATION_URL harus berbentuk http://127.0.0.1:PORT")?;
+    let rest = t.strip_prefix("http://").ok_or_else(|| format!("{var} harus berbentuk http://127.0.0.1:<port>"))?;
     let hostport = rest.trim_end_matches('/');
     if hostport.is_empty() || hostport.contains('/') || hostport.contains('@') || hostport.contains('?') {
-        return Err("GENVORA_TRANSLATION_URL tidak valid (tanpa path, user, atau query)".into());
+        return Err(format!("{var} tidak valid (tanpa path, user, atau query)"));
     }
-    let (host, port) = hostport.rsplit_once(':').ok_or("GENVORA_TRANSLATION_URL harus menyertakan port")?;
-    port.parse::<u16>().map_err(|_| "Port GENVORA_TRANSLATION_URL tidak valid".to_string())?;
+    let (host, port) = hostport.rsplit_once(':').ok_or_else(|| format!("{var} harus menyertakan port"))?;
+    port.parse::<u16>().map_err(|_| format!("Port {var} tidak valid"))?;
     let h = host.trim_start_matches('[').trim_end_matches(']');
     if h.is_empty() || !h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')) {
-        return Err("Host GENVORA_TRANSLATION_URL tidak valid".into());
+        return Err(format!("Host {var} tidak valid"));
     }
     let loopback = h.eq_ignore_ascii_case("localhost") || h.parse::<IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false);
     Ok((hostport.to_string(), loopback))

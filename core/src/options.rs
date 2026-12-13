@@ -97,6 +97,9 @@ impl ProcessingOptions {
         if let Some(v) = ov.translation_enabled {
             o.translation_enabled = v;
         }
+        if let Some(v) = ov.dubbing_enabled {
+            o.dubbing_enabled = v;
+        }
         if let Some(v) = &ov.source_language {
             o.source_language = v.clone();
         }
@@ -130,12 +133,15 @@ impl ProcessingOptions {
     }
 }
 
-/// Override per video (v0.4). `None` = ikuti pengaturan global. Disimpan di metadata media.
-/// Dubbing sengaja tidak ada di sini (v0.5).
+/// Override per video (v0.4, dubbing v0.5). `None` = ikuti pengaturan global. Disimpan di metadata media.
+/// Berkas lama tanpa `dubbing_enabled` terbaca sebagai `None` (ikuti global).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct VideoOverrides {
     #[serde(default)]
     pub translation_enabled: Option<bool>,
+    /// Saklar dubbing per video (v0.5). Efektif hanya bila terjemahan juga aktif.
+    #[serde(default)]
+    pub dubbing_enabled: Option<bool>,
     #[serde(default)]
     pub source_language: Option<String>,
     #[serde(default)]
@@ -227,6 +233,20 @@ mod tests {
         assert!(!eff.options.translation_enabled);
         assert_eq!(eff.options.subtitle_mode, SubtitleMode::Original, "translation OFF -> subtitle terjemahan tidak efektif");
         assert_eq!(global.with_overrides(&VideoOverrides::default()), global);
+    }
+
+    #[test]
+    fn dubbing_override_is_per_video_and_old_files_follow_global() {
+        let old: VideoOverrides = serde_json::from_str(r#"{"translation_enabled":true}"#).unwrap();
+        assert_eq!(old.dubbing_enabled, None, "metadata v0.4 tanpa dubbing_enabled");
+        let global = ProcessingOptions { dubbing_enabled: true, ..Default::default() };
+        let off = VideoOverrides { dubbing_enabled: Some(false), ..Default::default() };
+        assert!(!global.with_overrides(&off).effective().options.dubbing_enabled);
+        assert!(global.dubbing_enabled, "global tidak berubah");
+        let on = VideoOverrides { dubbing_enabled: Some(true), ..Default::default() };
+        assert_eq!(ProcessingOptions::default().with_overrides(&on).effective().playback_mode, PlaybackMode::Dubbed);
+        let translation_off = VideoOverrides { translation_enabled: Some(false), dubbing_enabled: Some(true), ..Default::default() };
+        assert!(!global.with_overrides(&translation_off).effective().options.dubbing_enabled, "dubbing tetap butuh terjemahan");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GenVora-Stream Core API
-  version: 0.4.0
+  version: 0.5.0
   description: >
     Sumber kebenaran kontrak antara web (TypeScript), core (Rust) dan, mulai v0.3, engine AI (Python).
     Tipe TypeScript di-generate dengan `npm run gen:api` (apps/web). Test `openapi_documents_every_route`
@@ -248,6 +248,52 @@ paths:
       summary: Status provider terjemahan (dikonfigurasi, dapat dijangkau, kemampuan)
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TranslationStatus' } } } }
+  /api/media/{id}/dub:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: voice, in: query, required: false, schema: { type: string }, description: 'Suara TTS; kosong = GENVORA_TTS_VOICE atau bawaan provider. Divalidasi terhadap daftar suara provider bila provider membatasinya' }
+    post:
+      summary: >
+        Buat job dubbing (background, kind dub) dari terjemahan segar bahasa tujuan efektif video ini.
+        Melanjutkan manifest yang masih berlaku (retry hanya segmen gagal/belum). Bila sudah ada job dub
+        aktif dengan bahasa dan suara yang sama, job itu dikembalikan.
+      responses:
+        '202': { description: Job dibuat atau job aktif dikembalikan, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '400': { description: Suara tidak valid atau tidak dikenal provider }
+        '404': { description: Media tidak ada }
+        '409': { description: 'Terjemahan/dubbing dimatikan (global/per video), transkrip atau terjemahan belum ada, terjemahan basi, tidak ada segmen terjemahan yang valid, bahasa tidak didukung provider, durasi media tidak diketahui, dubbing yang sama sudah selesai, atau job dub bahasa/suara lain sedang berjalan' }
+        '501': { description: Provider TTS tidak dikonfigurasi }
+  /api/media/{id}/dubbing:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: lang, in: query, required: false, schema: { type: string }, description: Bahasa tujuan; default = bahasa tujuan efektif video }
+    get:
+      summary: Manifest dubbing per segmen (termasuk hasil parsial). 404 bila belum ada atau sudah basi (terjemahan berubah)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Dubbing' } } } }
+        '400': { description: Kode bahasa tidak valid }
+        '404': { description: Belum ada }
+    delete:
+      summary: Hapus dubbing bahasa ini (manifest, audio segmen, trek; dan hentikan job dub yang masih antre/berjalan)
+      responses: { '204': { description: Dihapus }, '400': { description: Kode bahasa tidak valid }, '404': { description: Belum ada } }
+  /api/media/{id}/dubbing/audio:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: lang, in: query, required: false, schema: { type: string }, description: Bahasa tujuan; default = bahasa tujuan efektif video }
+    get:
+      summary: >
+        Trek dubbing m4a (AAC) dengan HTTP Range, sepanjang media dan sejajar timestamp asli.
+        Segmen gagal/dilewati/unsyncable adalah hening di slotnya (fallback subtitle). File asli tidak diubah.
+      responses:
+        '200': { description: audio/mp4 penuh, content: { audio/mp4: { schema: { type: string, format: binary } } } }
+        '206': { description: Sebagian (Range) }
+        '400': { description: Kode bahasa tidak valid }
+        '404': { description: 'Dubbing belum ada, sudah basi, atau trek belum dibuat' }
+  /api/tts:
+    get:
+      summary: Status provider TTS (dikonfigurasi, dapat dijangkau, bahasa dan suara)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TtsStatus' } } } }
   /api/jobs:
     get:
       summary: Daftar job (200 terbaru)
@@ -277,8 +323,8 @@ components:
     SubtitleMode: { type: string, enum: [off, original, translated, both] }
     PlaybackMode: { type: string, enum: [original, subtitled, dubbed] }
     SourceKind: { type: string, enum: [direct, hls, unknown] }
-    JobKind: { type: string, enum: [prepare_playback, transcribe, import_url, translate] }
-    JobStatus: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
+    JobKind: { type: string, enum: [prepare_playback, transcribe, import_url, translate, dub] }
+    JobStatus: { type: string, enum: [queued, running, succeeded, failed, cancelled], description: 'succeeded = completed pada instruksi master; nama proyek dipertahankan demi kompatibilitas' }
     ProcessingOptions:
       type: object
       required: [translation_enabled, dubbing_enabled, subtitle_mode, target_language, source_language]
@@ -290,9 +336,10 @@ components:
         source_language: { type: string, default: auto, description: '"auto" (ikuti bahasa transkrip) atau kode bahasa. Kode tidak valid pada PUT ditolak (400). Berkas lama tanpa field ini = auto.' }
     VideoOverrides:
       type: object
-      description: Override per video. null/tidak ada = ikuti pengaturan global. Dubbing sengaja tidak ada (v0.5).
+      description: Override per video. null/tidak ada = ikuti pengaturan global. Berkas lama tanpa dubbing_enabled = ikuti global.
       properties:
         translation_enabled: { type: [boolean, 'null'] }
+        dubbing_enabled: { type: [boolean, 'null'], description: 'Saklar dubbing per video (v0.5); efektif hanya bila terjemahan aktif' }
         source_language: { type: [string, 'null'] }
         target_language: { type: [string, 'null'] }
         subtitle_mode: { oneOf: [{ $ref: '#/components/schemas/SubtitleMode' }, { type: 'null' }] }
@@ -361,6 +408,76 @@ components:
         segment_count: { type: integer }
         translated_count: { type: integer }
         failed_count: { type: integer }
+        updated_at: { type: integer }
+    TtsProviderInfo:
+      type: object
+      required: [id, name, kind, languages, voices]
+      properties:
+        id: { type: string, description: 'mock atau local' }
+        name: { type: string }
+        kind: { type: string, enum: [mock, local, remote], description: 'mock = nada tiruan (BUKAN suara); local = worker loopback; remote = teks dikirim lewat jaringan' }
+        languages: { type: array, items: { type: string }, description: Kosong = tidak dibatasi }
+        voices: { type: array, items: { type: string }, description: Kosong = tidak dibatasi }
+    TtsStatus:
+      type: object
+      required: [configured, available, provider, default_voice, reason]
+      properties:
+        configured: { type: boolean }
+        available: { type: boolean }
+        provider: { oneOf: [{ $ref: '#/components/schemas/TtsProviderInfo' }, { type: 'null' }] }
+        default_voice: { type: [string, 'null'], description: GENVORA_TTS_VOICE bila diisi }
+        reason: { type: [string, 'null'] }
+    DubbedSegmentStatus: { type: string, enum: [pending, ok, failed, unsyncable, skipped], description: 'unsyncable = audio tidak muat di slotnya walau dipercepat 1,25x (hening + subtitle); skipped = tanpa terjemahan yang valid' }
+    DubbedSegment:
+      type: object
+      required: [id, video_id, start, end, slot_start, slot_end, text, translation, status, error, audio_file, audio_duration_secs, tempo]
+      properties:
+        id: { type: integer }
+        video_id: { type: string, format: uuid }
+        start: { type: number, description: Detik, sama dengan transkrip asli }
+        end: { type: number }
+        slot_start: { type: number, description: Awal ruang waktu segmen di trek }
+        slot_end: { type: number, description: 'Akhir slot = min(start segmen berikut, durasi media)' }
+        text: { type: string, description: Teks asli (tidak pernah dihapus) }
+        translation: { type: [string, 'null'], description: Teks yang disintesis; null bila segmen dilewati }
+        status: { $ref: '#/components/schemas/DubbedSegmentStatus' }
+        error: { type: [string, 'null'], description: Pesan kegagalan, atau alasan unsyncable/skipped }
+        audio_file: { type: [string, 'null'], description: Nama berkas audio segmen (bukan path) }
+        audio_duration_secs: { type: [number, 'null'], description: Durasi audio TTS sebelum penyesuaian tempo }
+        tempo: { type: [number, 'null'], description: '1,0 sampai 1,25; null bila segmen tidak masuk trek' }
+    Dubbing:
+      type: object
+      required: [schema_version, video_id, source_language, target_language, provider, provider_kind, voice, fingerprint, created_at, updated_at, track_file, track_duration_secs, segments]
+      properties:
+        schema_version: { type: integer }
+        video_id: { type: string, format: uuid }
+        source_language: { type: string }
+        target_language: { type: string }
+        provider: { type: string }
+        provider_kind: { type: string, enum: [mock, local, remote], description: 'mock = nada tiruan, bukan suara; UI wajib menandainya' }
+        voice: { type: [string, 'null'] }
+        fingerprint: { type: string, description: Hash terjemahan + provider + suara; dubbing hanya berlaku bila ketiganya sama persis }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+        track_file: { type: [string, 'null'], description: Nama berkas trek m4a; null bila belum ada segmen yang masuk trek }
+        track_duration_secs: { type: [number, 'null'] }
+        segments: { type: array, items: { $ref: '#/components/schemas/DubbedSegment' } }
+    DubbingInfo:
+      type: object
+      required: [target_language, provider, provider_kind, voice, segment_count, dubbed_count, failed_count, unsyncable_count, skipped_count, pending_count, has_track, track_duration_secs, updated_at]
+      properties:
+        target_language: { type: string }
+        provider: { type: string }
+        provider_kind: { type: string, enum: [mock, local, remote] }
+        voice: { type: [string, 'null'] }
+        segment_count: { type: integer }
+        dubbed_count: { type: integer }
+        failed_count: { type: integer }
+        unsyncable_count: { type: integer }
+        skipped_count: { type: integer }
+        pending_count: { type: integer }
+        has_track: { type: boolean }
+        track_duration_secs: { type: [number, 'null'] }
         updated_at: { type: integer }
     EffectiveOptions:
       allOf:
@@ -510,7 +627,7 @@ components:
         audio: { type: array, items: { $ref: '#/components/schemas/AudioStream' } }
     MediaRecord:
       type: object
-      required: [id, display_name, size_bytes, created_at, file_name, info, browser_playable, playback_note, playback_file, transcript, source_url, overrides, translations]
+      required: [id, display_name, size_bytes, created_at, file_name, info, browser_playable, playback_note, playback_file, transcript, source_url, overrides, translations, dubbings]
       properties:
         id: { type: string, format: uuid }
         display_name: { type: string }
@@ -525,6 +642,7 @@ components:
         transcript: { oneOf: [{ $ref: '#/components/schemas/TranscriptInfo' }, { type: 'null' }], description: Ringkasan transkrip bila sudah dibuat }
         overrides: { oneOf: [{ $ref: '#/components/schemas/VideoOverrides' }, { type: 'null' }], description: Override pengaturan per video (null = ikuti global) }
         translations: { type: array, items: { $ref: '#/components/schemas/TranslationInfo' }, description: Ringkasan terjemahan per bahasa tujuan }
+        dubbings: { type: array, items: { $ref: '#/components/schemas/DubbingInfo' }, description: 'Ringkasan dubbing per bahasa tujuan (v0.5); metadata lama = daftar kosong' }
     Job:
       type: object
       required: [id, kind, media_id, status, progress, error, params, attempts, created_at, updated_at]
@@ -535,7 +653,7 @@ components:
         status: { $ref: '#/components/schemas/JobStatus' }
         progress: { type: number, minimum: 0, maximum: 1 }
         error: { type: [string, 'null'] }
-        params: { type: [object, 'null'], additionalProperties: true, description: 'Parameter job, mis. {"language":"en"}' }
+        params: { type: [object, 'null'], additionalProperties: true, description: 'Parameter job, mis. {"language":"en"}, {"source":"en","target":"id"}, atau dub {"target":"id","voice":null}' }
         attempts: { type: integer }
         created_at: { type: integer }
         updated_at: { type: integer }

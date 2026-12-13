@@ -1,8 +1,10 @@
 //! GenVora-Stream core backend (modular monolith).
 pub mod api;
+pub mod audiosync;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod dubbing;
 pub mod engine;
 pub mod error;
 pub mod importer;
@@ -18,6 +20,7 @@ pub mod subtitles;
 pub mod transcript;
 pub mod translate;
 pub mod translation;
+pub mod tts;
 pub mod tus;
 pub mod upload;
 pub mod url_guard;
@@ -45,6 +48,8 @@ pub struct AppState {
     pub ytdlp_probe: Mutex<Option<(std::time::Instant, bool)>>,
     /// Engine terjemahan (None bila GENVORA_TRANSLATION_PROVIDER tidak diset).
     pub translation: Option<translation::TranslationEngine>,
+    /// Engine TTS untuk dubbing (None bila GENVORA_TTS_PROVIDER tidak diset).
+    pub tts: Option<tts::TtsEngine>,
     /// id upload tus yang sedang menerima PATCH (mencegah dua PATCH bersamaan).
     pub tus_busy: Mutex<HashSet<Uuid>>,
 }
@@ -75,6 +80,16 @@ pub async fn build_app(config: config::Config) -> std::io::Result<Router> {
 
 /// Seperti [`build_app`], tetapi provider terjemahan bisa disuntikkan (dipakai test dan provider baru).
 pub async fn build_app_with(config: config::Config, provider: Option<Arc<dyn translation::TranslationProvider>>) -> std::io::Result<Router> {
+    build_app_with_providers(config, provider, None).await
+}
+
+/// Seperti [`build_app_with`], ditambah provider TTS yang bisa disuntikkan (v0.5).
+/// `None` pada salah satu provider berarti ikuti konfigurasi.
+pub async fn build_app_with_providers(
+    config: config::Config,
+    provider: Option<Arc<dyn translation::TranslationProvider>>,
+    tts_provider: Option<Arc<dyn tts::TtsProvider>>,
+) -> std::io::Result<Router> {
     let storage = storage::Storage::new(config.storage_dir.clone()).await?;
     storage.cleanup_stale_tus(Duration::from_secs(48 * 3600)).await;
     let db = db::Db::open(&storage.db_path()).map_err(std::io::Error::other)?;
@@ -88,6 +103,15 @@ pub async fn build_app_with(config: config::Config, provider: Option<Arc<dyn tra
         None => translation::build_provider(&config.translation).map_err(std::io::Error::other)?,
     };
     let translation = provider.map(|p| translation::TranslationEngine::new(p, Duration::from_secs(config.translation.timeout_secs.clamp(1, 300))));
+    let tts_provider = match tts_provider {
+        Some(p) => Some(p),
+        None => tts::build_provider(&config.tts).map_err(std::io::Error::other)?,
+    };
+    let tts = tts_provider.map(|p| tts::TtsEngine::new(p, Duration::from_secs(config.tts.timeout_secs.clamp(1, 600)), config.tts.voice.clone()));
+    if let Some(engine) = &tts {
+        // Suara bawaan dari konfigurasi juga harus dikenal provider suntikan.
+        engine.check_voice(engine.default_voice()).map_err(std::io::Error::other)?;
+    }
     let engine = config.engine_url.as_deref().map(engine::EngineClient::from_url).transpose().map_err(std::io::Error::other)?;
     let relay = relay::Relay::new(config.allow_private_urls).map_err(std::io::Error::other)?;
     let state: SharedState = Arc::new(AppState {
@@ -102,6 +126,7 @@ pub async fn build_app_with(config: config::Config, provider: Option<Arc<dyn tra
         relay,
         ytdlp_probe: Mutex::new(None),
         translation,
+        tts,
         tus_busy: Mutex::new(HashSet::new()),
     });
     worker::spawn_workers(state.clone());

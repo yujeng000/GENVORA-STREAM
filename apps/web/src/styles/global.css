@@ -206,9 +206,16 @@ select:disabled { opacity: 0.5; }
 .relay-opts input { width: 100%; margin: 0.25rem 0; }
 /* v0.4 terjemahan */
 video::cue(.tr) { color: #ffe08a; }
-.tr-panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 1.1rem; margin: 1.25rem 0; }
+.tr-panel, .dub-panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 1.1rem; margin: 1.25rem 0; }
 .tr-grid { display: grid; grid-template-columns: minmax(110px, 160px) minmax(0, 1fr); gap: 0.5rem 0.9rem; align-items: center; margin: 0.75rem 0; }
 .tr-actions, .tr-result { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 0.6rem; }
 .tr-line { display: block; font-style: normal; color: var(--ink-2); font-size: 0.92em; }
 .chip[data-status='custom'] { background: #dfe6f7; color: #1d2f66; margin-left: 0.4rem; }
 @media (max-width: 560px) { .tr-grid { grid-template-columns: 1fr; } }
+
+/* v0.5 dubbing (panel dan kontrol yang sama dengan terjemahan) */
+.dub-panel { border-left: 5px solid var(--tone-dub); }
+.dub-result { margin-top: 0.6rem; }
+.dub-result p { margin: 0 0 0.4rem; }
+.dub-issues summary { cursor: pointer; color: var(--ink-2); }
+.dub-issues ul { margin: 0.4rem 0 0; padding-left: 1.2rem; color: var(--ink-2); font-size: 0.92rem; }

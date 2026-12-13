@@ -129,7 +129,7 @@ impl Translation {
     /// jalur baca tidak menerima parameter sumber/provider, dan provider bisa saja tidak
     /// dikonfigurasi sama sekali. Menegakkan konfigurasi saat ini akan membuat hasil lama yang sah
     /// hilang hanya karena provider diganti/dimatikan atau pengaturan sumber diubah. Pencocokan
-    /// sumber + provider (DECISIONS #27) tetap ditegakkan saat hasil dipakai ulang oleh job,
+    /// sumber + provider (DECISIONS #33) tetap ditegakkan saat hasil dipakai ulang oleh job,
     /// lewat [`Translation::is_valid_for`].
     pub fn matches_transcript(&self, video_id: Uuid, t: &Transcript, target: &str) -> bool {
         if self.schema_version != SCHEMA_VERSION

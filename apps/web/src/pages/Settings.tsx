@@ -27,7 +27,7 @@ export function Settings() {
         <div className="field">
           <div>
             <strong>Dubbing AI</strong>
-            <p className="muted">{transOff ? 'Tidak tersedia selama terjemahan mati.' : 'Suara dubbing menggantikan audio asli saat diputar.'}</p>
+            <p className="muted">{transOff ? 'Tidak tersedia selama terjemahan mati.' : 'Izinkan pembuatan dubbing dari hasil terjemahan. Saat menonton, audio asli tetap bisa dipilih.'}</p>
           </div>
           <Switch label="Dubbing AI" disabled={transOff} checked={options.dubbing_enabled && !transOff} onChange={(v) => update({ dubbing_enabled: v })} />
         </div>

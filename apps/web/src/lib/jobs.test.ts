@@ -46,6 +46,26 @@ describe('jobs', () => {
     expect(importUrlOf(job({}))).toBe('');
   });
 
+  it('label job dubbing untuk panel dan Antrean', () => {
+    expect(KIND_LABEL.dub).toBe('Dubbing');
+    expect(progressLabel(job({ kind: 'dub', status: 'running', progress: 0.426 }))).toBe('Mendubbing 43%');
+    expect(progressLabel(job({ kind: 'dub', status: 'queued' }))).toBe('Menunggu antrean');
+  });
+
+  it('latestJobFor dengan target: job dub bahasa lain tidak menimpa panel, tanpa target perilaku lama', () => {
+    const jobs = [
+      job({ id: 'dub-id', kind: 'dub', created_at: 1, status: 'failed', params: { target: 'id', voice: null } }),
+      job({ id: 'dub-en', kind: 'dub', created_at: 9, status: 'running', params: { target: 'en', voice: null } }),
+      job({ id: 'tr-en', kind: 'translate', created_at: 8, params: { source: 'en', target: 'en' } }),
+      job({ id: 'dub-rusak', kind: 'dub', created_at: 10, params: { target: 3 } }),
+    ];
+    expect(latestJobFor(jobs, 'm1', 'dub', 'id')?.id).toBe('dub-id');
+    expect(latestJobFor(jobs, 'm1', 'dub', 'en')?.id).toBe('dub-en');
+    expect(latestJobFor(jobs, 'm1', 'dub', 'ja')).toBeUndefined();
+    expect(latestJobFor(jobs, 'm1', 'translate')?.id).toBe('tr-en'); // terjemahan tidak ikut disaring
+    expect(latestJobFor(jobs, 'm1', 'dub')?.id).toBe('dub-rusak');
+  });
+
   it('needsTranscriptRefresh hanya bila job sukses dan rekaman belum punya transkrip', () => {
     const rec = { transcript: null } as MediaRecord;
     expect(needsTranscriptRefresh(rec, job({ kind: 'transcribe', status: 'succeeded' }))).toBe(true);

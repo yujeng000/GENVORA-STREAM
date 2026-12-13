@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
+import { DubbingPanel } from '../components/DubbingPanel';
 import { MediaFacts } from '../components/MediaFacts';
 import { Player } from '../components/Player';
 import { PrepareStatus } from '../components/PrepareStatus';
@@ -9,17 +10,20 @@ import { TranscriptPanel } from '../components/TranscriptPanel';
 import { useJobs } from '../hooks/useJobs';
 import { useOptions } from '../hooks/useOptions';
 import { useTranslationStatus } from '../hooks/useTranslationStatus';
+import { useTtsStatus } from '../hooks/useTtsStatus';
 import { useVideoSettings } from '../hooks/useVideoSettings';
+import type { AudioChoice } from '../lib/dubbing';
+import { dubbingInfoFor, planAudio } from '../lib/dubbing';
 import { needsRefresh, needsTranscriptRefresh } from '../lib/jobs';
 import { applyOverrides, effectiveOptions } from '../lib/options';
 import { isTerminal, planSubtitle } from '../lib/translation';
-import { api } from '../services/api';
-import type { MediaRecord, Translation } from '../types';
+import { ApiError, api } from '../services/api';
+import type { Dubbing, MediaRecord, Translation } from '../types';
 import { isPlayable } from '../types';
 
 export function Watch() {
   const { id = '' } = useParams();
-  const { jobFor, cancel, retry } = useJobs();
+  const { jobFor, cancel, retry, dub } = useJobs();
   const { options } = useOptions();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [time, setTime] = useState(0);
@@ -27,6 +31,10 @@ export function Watch() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [translation, setTranslation] = useState<Translation | null>(null);
+  const [dubbing, setDubbing] = useState<Dubbing | null>(null);
+  const [dubbingCheckedKey, setDubbingCheckedKey] = useState<string | null>(null);
+  const [dubError, setDubError] = useState<string | null>(null);
+  const [audioChoice, setAudioChoice] = useState<AudioChoice>('original');
 
   useEffect(() => {
     setRec(null);
@@ -60,6 +68,42 @@ export function Watch() {
     if (trStamp !== null) api.getTranslation(id, target).then(setTranslation).catch(() => undefined);
   }, [id, target, trStamp]);
 
+  // Job dub bahasa ini saja: job bahasa lain tidak boleh menimpa panel (backend menolak job kedua dengan 409).
+  const dubJob = jobFor(id, 'dub', target);
+  const tts = useTtsStatus(`${dubJob?.id ?? ''}:${dubJob?.status ?? ''}`);
+  useEffect(() => {
+    if (isTerminal(dubJob)) void reload();
+  }, [dubJob?.id, dubJob?.status, reload]);
+
+  // Video atau bahasa tujuan berganti -> kembali ke audio asli; trek bahasa sebelumnya tidak ikut terbawa.
+  useEffect(() => setAudioChoice('original'), [id, target]);
+
+  // Ringkasan dubbing di metadata tidak divalidasi ulang backend, jadi trek hanya ditawarkan setelah
+  // manifest dikonfirmasi GET /dubbing (404 = belum ada atau basi). Diperiksa ulang saat ringkasan,
+  // terjemahan, atau job dub terminal berubah.
+  const dubStamp = rec ? (dubbingInfoFor(rec, target)?.updated_at ?? null) : null;
+  const dubKey = `${id}:${target}:${dubStamp ?? ''}:${trStamp ?? ''}:${isTerminal(dubJob) ? `${dubJob?.id}:${dubJob?.status}` : ''}`;
+  useEffect(() => {
+    setDubbing(null);
+    if (dubStamp === null) {
+      setDubbingCheckedKey(dubKey);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getDubbing(id, target)
+      .then((d) => !cancelled && setDubbing(d))
+      .catch((e: Error) => {
+        // 404 adalah jawaban wajar (belum ada/basi); galat lain perlu terlihat.
+        if (!cancelled && !(e instanceof ApiError && e.status === 404)) setDubError(e.message);
+      })
+      .finally(() => !cancelled && setDubbingCheckedKey(dubKey));
+    return () => {
+      cancelled = true;
+    };
+    // dubKey merangkum id/bahasa/cap waktu/job terminal yang menjadi alasan pemeriksaan ulang.
+  }, [dubKey]);
+
   const act = (fn: () => Promise<unknown>) =>
     fn()
       .then(() => setActionError(null))
@@ -78,6 +122,12 @@ export function Watch() {
   if (!rec) return <p className="muted">Memuat…</p>;
 
   const subtitlePlan = planSubtitle(rec, eff);
+  // Subtitle di atas tidak bergantung pada pilihan ini: ia selalu mengikuti pengaturan pengguna.
+  const audioPlan = planAudio({ rec, eff, dubbing, choice: audioChoice });
+  const dubAct = (fn: () => Promise<unknown>) =>
+    fn()
+      .then(() => setDubError(null))
+      .catch((e: Error) => setDubError(e.message));
 
   return (
     <>
@@ -89,6 +139,7 @@ export function Watch() {
           videoRef={videoRef}
           onTime={setTime}
           subtitle={subtitlePlan.track}
+          dubbingSrc={audioPlan.src}
         />
       ) : (
         <div className="stage stage-empty">
@@ -110,6 +161,31 @@ export function Watch() {
         onCancel={(jid) => void act(() => cancel(jid))}
         onRetry={(jid) => void act(() => retry(jid))}
         onDelete={(lang) => void act(() => api.deleteTranslation(id, lang).then(() => reload()))}
+      />
+      <DubbingPanel
+        rec={rec}
+        settings={settings}
+        tts={tts}
+        job={dubJob}
+        dubbing={dubbing}
+        dubbingChecked={dubbingCheckedKey === dubKey}
+        audio={audioPlan}
+        saving={saving}
+        error={dubError}
+        onSave={(next) => void save(next)}
+        onAudioChoice={setAudioChoice}
+        onCreate={(voice) => void dubAct(() => dub(id, voice))}
+        onCancel={(jid) => void dubAct(() => cancel(jid))}
+        onRetry={(jid) => void dubAct(() => retry(jid))}
+        onDelete={(lang) =>
+          void dubAct(() =>
+            api.deleteDubbing(id, lang).then(() => {
+              setAudioChoice('original');
+              setDubbing(null);
+              return reload();
+            }),
+          )
+        }
       />
       <TranscriptPanel rec={rec} videoRef={videoRef} time={time} onChanged={reload} subtitleMode={eff.subtitle_mode} translation={translation} />
       <MediaFacts rec={rec} />

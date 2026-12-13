@@ -1,5 +1,6 @@
 import type {
   AuthState,
+  Dubbing,
   Health,
   Job,
   MediaRecord,
@@ -10,6 +11,7 @@ import type {
   SettingsResponse,
   SourceCheck,
   Transcript,
+  TtsStatus,
   Translation,
   TranslationStatus,
   VideoOverrides,
@@ -86,6 +88,13 @@ export const api = {
   /** Subtitle ganda. `v` hanya untuk membuang cache browser saat hasil berubah. */
   subtitleUrl: (id: string, ext: 'vtt' | 'srt', mode: 'original' | 'translated' | 'both', lang: string, v?: number) =>
     `/api/media/${enc(id)}/subtitle.${ext}?mode=${mode}&lang=${enc(lang)}${v === undefined ? '' : `&v=${v}`}`,
+  ttsStatus: () => request<TtsStatus>('/tts'),
+  /** Job dubbing dari terjemahan bahasa tujuan efektif. `voice` null/kosong = suara bawaan backend/provider. */
+  dub: (id: string, voice: string | null) => request<Job>(`/media/${enc(id)}/dub${voice ? `?voice=${enc(voice)}` : ''}`, json('POST')),
+  getDubbing: (id: string, lang: string) => request<Dubbing>(`/media/${enc(id)}/dubbing?lang=${enc(lang)}`),
+  deleteDubbing: (id: string, lang: string) => request<void>(`/media/${enc(id)}/dubbing?lang=${enc(lang)}`, { method: 'DELETE' }),
+  /** Trek dubbing m4a (Range). `v` hanya untuk membuang cache browser saat trek berubah. */
+  dubbingAudioUrl: (id: string, lang: string, v?: number) => `/api/media/${enc(id)}/dubbing/audio?lang=${enc(lang)}${v === undefined ? '' : `&v=${v}`}`,
   listJobs: () => request<{ items: Job[] }>('/jobs').then((r) => r.items),
   cancelJob: (id: string) => request<Job>(`/jobs/${enc(id)}/cancel`, json('POST')),
   retryJob: (id: string) => request<Job>(`/jobs/${enc(id)}/retry`, json('POST')),

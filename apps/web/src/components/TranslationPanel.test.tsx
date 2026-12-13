@@ -7,7 +7,7 @@ import type { Job, MediaRecord, TranslationStatus, VideoOverrides, VideoSettings
 
 afterEach(cleanup);
 
-const NONE: VideoOverrides = { translation_enabled: null, source_language: null, target_language: null, subtitle_mode: null };
+const NONE: VideoOverrides = { translation_enabled: null, dubbing_enabled: null, source_language: null, target_language: null, subtitle_mode: null };
 const settings = (ov: Partial<VideoOverrides> = {}): VideoSettingsResponse => {
   const overrides = { ...NONE, ...ov };
   const g = DEFAULT_OPTIONS;

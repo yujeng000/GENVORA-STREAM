@@ -13,7 +13,7 @@ pub mod mock;
 pub mod ollama;
 
 use crate::{config::TranslationConfig, options::valid_language, transcript::clean_text};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -23,7 +23,7 @@ pub const MAX_INPUT_CHARS: usize = crate::transcript::MAX_TEXT_CHARS;
 /// Batas satu teks hasil; lebih panjang dari ini dianggap hasil tidak valid.
 pub const MAX_OUTPUT_CHARS: usize = 4000;
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderKind {
     /// Tiruan untuk pengujian/pengembangan. Bukan terjemahan nyata.

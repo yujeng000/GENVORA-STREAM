@@ -179,13 +179,13 @@ async fn unknown_job_kinds_from_another_version_are_skipped_and_left_untouched()
     let media = Uuid::new_v4();
     let (queued, running) = (Uuid::new_v4(), Uuid::new_v4());
 
-    // Baris asing seperti dari cabang/versi lain (kind yang belum dikenal v0.4),
+    // Baris asing seperti dari cabang/versi lain (kind yang belum dikenal v0.5; `dub` kini dikenal),
     // satu antre paling tua dan satu tertahan "running".
     let (q, r, med) = (queued.to_string(), running.to_string(), media.to_string());
     db.call(move |c| {
         c.execute(
             "INSERT INTO jobs (id, kind, media_id, status, progress, attempts, created_at, updated_at) VALUES \
-             (?1, 'dub', ?3, 'queued', 0, 0, 1, 1), (?2, 'dub', ?3, 'running', 0.5, 1, 2, 2)",
+             (?1, 'provider_sync', ?3, 'queued', 0, 0, 1, 1), (?2, 'provider_sync', ?3, 'running', 0.5, 1, 2, 2)",
             rusqlite::params![q, r, med],
         )
     })
@@ -207,12 +207,51 @@ async fn unknown_job_kinds_from_another_version_are_skipped_and_left_untouched()
     // data asing utuh persis seperti semula
     let rows: Vec<(String, String)> = db
         .call(move |c| {
-            let mut st = c.prepare("SELECT kind, status FROM jobs WHERE kind='dub' ORDER BY created_at")?;
+            let mut st = c.prepare("SELECT kind, status FROM jobs WHERE kind='provider_sync' ORDER BY created_at")?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
         })
         .await
         .unwrap();
-    assert_eq!(rows, vec![("dub".to_string(), "queued".to_string()), ("dub".to_string(), "running".to_string())]);
+    assert_eq!(rows, vec![("provider_sync".to_string(), "queued".to_string()), ("provider_sync".to_string(), "running".to_string())]);
+    // `dub` (v0.5) justru dikenal: bisa diantre, terdaftar, dan diklaim worker
+    let dub = m.enqueue(JobKind::Dub, Some(media)).await.unwrap();
+    assert_eq!(dub.kind, JobKind::Dub);
+    assert!(m.list(10).await.unwrap().iter().any(|j| j.id == dub.id));
+    assert_eq!(m.claim_next().await.unwrap().unwrap().id, dub.id);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Gabungan v0.3.1 + v0.4: `import_url` harus jenis yang dikenal (terlihat, diambil worker,
+/// dipulihkan), dan dedupe retry job tanpa media mengikuti parameternya seperti enqueue —
+/// bukan "semua job tanpa media dianggap sama".
+#[tokio::test]
+async fn import_jobs_are_known_and_retry_dedupe_follows_params() {
+    use genvora_core::error::ApiError;
+    let (m, dir) = manager();
+    let url = |u: &str| Some(serde_json::json!({ "url": u }));
+
+    let a = m.enqueue_with(JobKind::ImportUrl, None, url("https://x.test/a")).await.unwrap();
+    assert_eq!(m.get(a.id).await.unwrap().unwrap().kind, JobKind::ImportUrl);
+    assert_eq!(m.list(10).await.unwrap().len(), 1, "job impor harus terlihat di daftar");
+    // URL sama = dedupe, URL lain = job tersendiri
+    assert_eq!(m.enqueue_with(JobKind::ImportUrl, None, url("https://x.test/a")).await.unwrap().id, a.id);
+    let b = m.enqueue_with(JobKind::ImportUrl, None, url("https://x.test/b")).await.unwrap();
+    assert_ne!(a.id, b.id);
+
+    // worker mengambilnya; proses mati saat running -> recover mengantrekan ulang (bukan dilewati)
+    assert_eq!(m.claim_next().await.unwrap().unwrap().id, a.id);
+    m.recover().await.unwrap();
+    assert_eq!(m.get(a.id).await.unwrap().unwrap().status, JobStatus::Queued);
+
+    // impor a gagal sementara impor b (URL lain) masih aktif: retry a TIDAK boleh terhalang
+    m.finish(a.id, JobStatus::Failed, Some("jaringan putus".into())).await.unwrap();
+    assert_eq!(m.retry(a.id).await.unwrap().status, JobStatus::Queued);
+
+    // tetapi bila URL yang sama sudah aktif sebagai job lain, retry job lama tetap konflik
+    m.finish(a.id, JobStatus::Failed, Some("jaringan putus".into())).await.unwrap();
+    let again = m.enqueue_with(JobKind::ImportUrl, None, url("https://x.test/a")).await.unwrap();
+    assert_ne!(again.id, a.id);
+    assert!(matches!(m.retry(a.id).await, Err(ApiError::Conflict(_))), "impor URL sama tidak boleh ganda");
     let _ = std::fs::remove_dir_all(dir);
 }

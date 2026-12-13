@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Test E2E browser (Playwright + Chromium) untuk v0.4 (mencakup v0.1-v0.3).
+"""Test E2E browser (Playwright + Chromium) untuk v0.5 (mencakup v0.1-v0.4).
 
 Fase A (tanpa kata sandi): saklar terjemahan/dubbing, upload tus (termasuk koneksi diputus di tengah),
 konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, impor dari tautan (yt-dlp palsu), transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
 Fase B (dengan kata sandi): login, sesi bertahan, transkripsi + subtitle di bawah autentikasi, logout.
 Fase C (v0.4, provider terjemahan TIRUAN `mock`): terjemahkan dari UI, subtitle bilingual di video, override per video, bertahan setelah restart.
+Fase D (v0.5, provider TTS TIRUAN `mock` = nada, bukan suara): buat dubbing dari UI, putar trek dubbing yang disinkronkan, kembali ke audio asli, bertahan setelah reload, hapus.
 Mesin transkripsi yang dipakai adalah worker Python sungguhan dalam mode --fake (tanpa model).
 
 Prasyarat: pip install playwright && playwright install chromium; ffmpeg; `npm run build` di apps/web;
@@ -275,6 +276,78 @@ cp '{mp4}' "$out"
         pg.wait_for_selector(".tr-result"); assert "Indonesia" in pg.locator(".tr-result").inner_text(), "hasil terjemahan dimuat kembali setelah restart"
         cues_loaded(pg)
         print("OK 13 override dan hasil terjemahan bertahan setelah reload dan restart")
+        assert not errors, errors
+        b.close()
+    stop(srv); stop(eng)
+
+    # ===== FASE D: dubbing v0.5 (TTS mock = nada tiruan, bukan suara) =====
+    eng = start_engine("d")
+    srv = start_server("d", GENVORA_TRANSLATION_PROVIDER="mock", GENVORA_TTS_PROVIDER="mock")
+    with sync_playwright() as p:
+        b = p.chromium.launch(); pg = b.new_page()
+        errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
+        pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
+        pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
+        vid = pg.url.rstrip("/").split("/")[-1]
+        assert "Dubbing" not in pg.locator(".rail-later").inner_text(), "dubbing bukan lagi fitur menyusul"
+        pg.wait_for_selector(".dub-panel")
+        buat = pg.locator(".dub-panel button:has-text('Buat dubbing')")
+        assert buat.is_disabled(), "tanpa transkrip/terjemahan dan saklar mati, dubbing harus nonaktif"
+        pg.click("button:has-text('Buat transkrip')"); pg.wait_for_selector(".tp-list li", timeout=30000)
+        pg.click(".tr-panel button:has-text('Terjemahkan')"); pg.wait_for_selector(".tr-result", timeout=30000)
+
+        # 14. buat dubbing dari UI: saklar per video, suara mock, selesai dengan trek terkonfirmasi
+        assert "nada tiruan, bukan suara" in pg.locator(".dub-panel").inner_text(), "TTS mock wajib ditandai nada tiruan"
+        assert buat.is_disabled(), "dubbing global mati dan belum dinyalakan per video"
+        pg.select_option("#dub-enabled", "on")
+        expect(buat).to_be_enabled(timeout=10000)
+        assert pg.request.get(BASE + "/api/settings").json()["options"]["dubbing_enabled"] is False, "override video tidak boleh mengubah global"
+        pg.select_option("#dub-voice", "mock-tone")
+        assert pg.locator(".dub-panel [data-audio='dubbed']").is_disabled(), "tanpa trek terkonfirmasi, Dubbing tidak boleh ditawarkan"
+        buat.click()
+        pg.wait_for_selector(".dub-result", timeout=60000)
+        assert "5 dari 5 segmen didubbing ke Indonesia" in pg.locator(".dub-result").inner_text()
+        manifest = pg.request.get(BASE + f"/api/media/{vid}/dubbing?lang=id").json()
+        assert manifest["provider_kind"] == "mock" and manifest["voice"] == "mock-tone" and manifest["track_file"], manifest
+        assert [x["status"] for x in manifest["segments"]] == ["ok"] * 5, manifest["segments"]
+        assert pg.request.get(BASE + f"/api/media/{vid}/dubbing/audio?lang=id").status == 200
+        print("OK 14 buat dubbing mock dari UI, trek terkonfirmasi")
+
+        # 15. audio Dubbing disinkronkan (video dibisukan, subtitle tetap), lalu kembali ke Asli
+        assert cues_loaded(pg) == 5
+        pg.click(".dub-panel [data-audio='dubbed']")
+        pg.wait_for_selector("audio")
+        pg.wait_for_function("document.querySelector('audio').readyState >= 1 && document.querySelector('video').muted", timeout=15000)
+        assert "/dubbing/audio?lang=id" in pg.evaluate("document.querySelector('audio').src")
+        assert pg.locator("track").count() == 1 and cues_loaded(pg) == 5, "subtitle mengikuti pengaturan pengguna, bukan pilihan audio"
+        pg.evaluate("document.querySelector('video').currentTime = 6")
+        pg.wait_for_function("Math.abs(document.querySelector('audio').currentTime - 6) < 0.6", timeout=10000)
+        pg.evaluate("document.querySelector('video').play()")
+        pg.wait_for_function("!document.querySelector('video').paused && !document.querySelector('audio').paused", timeout=10000)
+        pg.wait_for_function("document.querySelector('video').currentTime > 6.5", timeout=10000)
+        drift = pg.evaluate("Math.abs(document.querySelector('video').currentTime - document.querySelector('audio').currentTime)")
+        assert drift < 0.75, f"trek dubbing melenceng {drift} dtk dari video"
+        pg.evaluate("document.querySelector('video').pause()")
+        pg.wait_for_function("document.querySelector('audio').paused", timeout=10000)
+        pg.click(".dub-panel button:has-text('Kembali ke audio asli')")
+        pg.wait_for_function("!document.querySelector('audio') && !document.querySelector('video').muted", timeout=10000)
+        print(f"OK 15 trek dubbing disinkronkan (drift {drift:.2f} dtk), kembali ke audio asli")
+
+        # 16. bertahan setelah reload, tampil di Antrean, lalu dihapus dua langkah
+        pg.reload(); pg.wait_for_selector(".dub-result", timeout=15000)
+        assert pg.locator("#dub-enabled").input_value() == "on"
+        expect(pg.locator(".dub-panel [data-audio='dubbed']")).to_be_enabled(timeout=10000)
+        pg.goto(BASE + "/queue"); pg.wait_for_selector(".rows-jobs")
+        assert "Dubbing" in pg.locator(".rows-jobs").inner_text(), "job dub harus berlabel Dubbing di Antrean"
+        pg.goto(BASE + f"/watch/{vid}"); pg.wait_for_selector(".dub-result", timeout=15000)
+        pg.click(".dub-panel button:has-text('Hapus dubbing')")
+        assert pg.locator(".dub-result").count() == 1, "hapus butuh konfirmasi"
+        pg.click(".dub-panel button:has-text('Ya, hapus dubbing')")
+        pg.wait_for_function("!document.querySelector('.dub-result')", timeout=10000)
+        assert pg.locator(".dub-panel [data-audio='dubbed']").is_disabled()
+        assert pg.request.get(BASE + f"/api/media/{vid}/dubbing?lang=id").status == 404
+        print("OK 16 dubbing bertahan setelah reload, ada di Antrean, terhapus")
         assert not errors, errors
         b.close()
     stop(srv); stop(eng)

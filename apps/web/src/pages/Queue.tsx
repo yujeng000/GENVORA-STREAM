@@ -11,9 +11,12 @@ export function Queue() {
   const [media, setMedia] = useState<MediaRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
 
+  // Muat ulang juga saat job selesai: impor yang sukses baru memberi media_id (nama/tautannya
+  // belum ada di daftar), dan job lain dapat mengubah rekaman, tanpa jumlah job berubah.
+  const finished = jobs.filter((j) => j.status === 'succeeded').length;
   useEffect(() => {
     api.listMedia().then(setMedia).catch(() => undefined);
-  }, [jobs.length]);
+  }, [jobs.length, finished]);
 
   const names = useMemo(() => new Map(media.map((m) => [m.id, m.display_name])), [media]);
   const run = (fn: () => Promise<void>) => fn().then(() => setError(null)).catch((e: Error) => setError(e.message));
@@ -22,7 +25,7 @@ export function Queue() {
     <>
       <h1>Antrean</h1>
       <p className="lead">
-        Pekerjaan latar belakang: impor dari tautan, penyiapan pemutaran (konversi format), dan transkripsi.
+        Pekerjaan latar belakang: impor dari tautan, penyiapan pemutaran (konversi format), transkripsi, terjemahan, dan dubbing.
         <span className="live" data-live={live}>
           {live ? 'Terhubung langsung' : 'Menyambung ulang…'}
         </span>

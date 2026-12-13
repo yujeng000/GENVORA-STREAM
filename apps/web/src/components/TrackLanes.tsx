@@ -88,7 +88,7 @@ export function TrackLanes() {
         <span>
           Mode putar: <strong>{MODE_LABEL[effective.playback_mode]}</strong>
         </span>
-        <span className="muted">Dubbing hadir di v0.5; pilihan Anda sudah tersimpan.</span>
+        <span className="muted">Dubbing dibuat per video di halaman tontonan, dari hasil terjemahan.</span>
       </footer>
       {error && (
         <p className="alert" role="alert">

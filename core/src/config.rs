@@ -40,6 +40,26 @@ impl Default for TranslationConfig {
     }
 }
 
+/// Konfigurasi TTS/dubbing (v0.5). Provider tidak diisi = dubbing tidak dikonfigurasi.
+#[derive(Clone, Debug)]
+pub struct TtsConfig {
+    /// `mock` (nada tiruan, bukan suara) atau `local` (worker HTTP operator).
+    pub provider: Option<String>,
+    pub url: Option<String>,
+    pub api_key: Option<Secret>,
+    pub timeout_secs: u64,
+    /// Izinkan worker di host non-loopback (teks terjemahan dikirim lewat jaringan).
+    pub allow_remote: bool,
+    /// Suara bawaan bila permintaan dubbing tidak memilih suara.
+    pub voice: Option<String>,
+}
+
+impl Default for TtsConfig {
+    fn default() -> Self {
+        Self { provider: None, url: None, api_key: None, timeout_secs: 60, allow_remote: false, voice: None }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub bind: SocketAddr,
@@ -71,6 +91,7 @@ pub struct Config {
     /// Hanya untuk pengembangan/test: izinkan URL loopback/privat.
     pub allow_private_urls: bool,
     pub translation: TranslationConfig,
+    pub tts: TtsConfig,
 }
 
 impl Config {
@@ -97,6 +118,7 @@ impl Config {
             import_max_height: 1080,
             allow_private_urls: false,
             translation: TranslationConfig::default(),
+            tts: TtsConfig::default(),
         }
     }
 
@@ -160,6 +182,15 @@ impl Config {
             allow_remote: flag("GENVORA_TRANSLATION_ALLOW_REMOTE", false),
         };
         crate::translation::build_provider(&c.translation)?; // gagal cepat bila konfigurasi salah
+        c.tts = TtsConfig {
+            provider: get("GENVORA_TTS_PROVIDER").map(|p| p.trim().to_ascii_lowercase()).filter(|p| p != "off" && p != "none"),
+            url: get("GENVORA_TTS_URL"),
+            api_key: get("GENVORA_TTS_API_KEY").map(Secret::new),
+            timeout_secs: num("GENVORA_TTS_TIMEOUT_SECS")?.unwrap_or(60).clamp(1, 600),
+            allow_remote: flag("GENVORA_TTS_ALLOW_REMOTE", false),
+            voice: get("GENVORA_TTS_VOICE").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+        };
+        crate::tts::build_provider(&c.tts)?; // gagal cepat bila konfigurasi salah
         Ok(c)
     }
 }

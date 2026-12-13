@@ -30,6 +30,12 @@ export type TranslatedSegment = S['TranslatedSegment'];
 export type TranslationInfo = S['TranslationInfo'];
 export type TranslationStatus = S['TranslationStatus'];
 export type TranslationProviderInfo = S['TranslationProviderInfo'];
+export type TtsStatus = S['TtsStatus'];
+export type TtsProviderInfo = S['TtsProviderInfo'];
+export type Dubbing = S['Dubbing'];
+export type DubbedSegment = S['DubbedSegment'];
+export type DubbedSegmentStatus = S['DubbedSegmentStatus'];
+export type DubbingInfo = S['DubbingInfo'];
 
 /** Dapat diputar browser: file asli kompatibel, atau salinan hasil konversi sudah siap. */
 export const isPlayable = (m: MediaRecord): boolean => m.browser_playable || m.playback_file !== null;

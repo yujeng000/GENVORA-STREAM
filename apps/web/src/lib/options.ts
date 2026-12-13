@@ -58,13 +58,14 @@ export function applyOverrides(global: ProcessingOptions, ov: VideoOverrides | n
   const o = { ...global };
   if (!ov) return o;
   if (ov.translation_enabled != null) o.translation_enabled = ov.translation_enabled;
+  if (ov.dubbing_enabled != null) o.dubbing_enabled = ov.dubbing_enabled;
   if (ov.source_language != null) o.source_language = ov.source_language;
   if (ov.target_language != null) o.target_language = ov.target_language;
   if (ov.subtitle_mode != null) o.subtitle_mode = ov.subtitle_mode;
   return o;
 }
 
-export const EMPTY_OVERRIDES: VideoOverrides = { translation_enabled: null, source_language: null, target_language: null, subtitle_mode: null };
+export const EMPTY_OVERRIDES: VideoOverrides = { translation_enabled: null, dubbing_enabled: null, source_language: null, target_language: null, subtitle_mode: null };
 
 /** Ubah satu field override; `null` = ikuti global. Mengembalikan objek baru (input tidak diubah). */
 export function setOverride<K extends keyof VideoOverrides>(current: VideoOverrides | null | undefined, key: K, value: VideoOverrides[K]): VideoOverrides {

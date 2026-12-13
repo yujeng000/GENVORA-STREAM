@@ -1,5 +1,6 @@
 //! Penyimpanan di filesystem. File asli ditulis sekali dan tidak pernah diubah.
 use crate::{
+    dubbing::{Dubbing, DubbingInfo},
     media::MediaInfo,
     options::{valid_language, ProcessingOptions, VideoOverrides},
     transcript::{Transcript, TranscriptInfo},
@@ -42,6 +43,10 @@ pub struct MediaRecord {
     /// Ringkasan terjemahan per bahasa tujuan (isi lengkap di storage/subtitles/<id>/translation.<lang>.json).
     #[serde(default)]
     pub translations: Vec<TranslationInfo>,
+    /// Ringkasan dubbing per bahasa tujuan (v0.5; isi lengkap di storage/audio/<id>/dubbing.<lang>.json).
+    /// Metadata v0.4 tanpa field ini terbaca sebagai daftar kosong.
+    #[serde(default)]
+    pub dubbings: Vec<DubbingInfo>,
 }
 
 pub struct Storage {
@@ -197,6 +202,72 @@ impl Storage {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    fn check_lang(lang: &str) -> io::Result<()> {
+        if !valid_language(lang) || lang != lang.to_ascii_lowercase() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "kode bahasa tidak valid"));
+        }
+        Ok(())
+    }
+
+    pub fn dubbing_manifest_path(&self, id: Uuid, lang: &str) -> io::Result<PathBuf> {
+        Self::check_lang(lang)?;
+        Ok(self.audio_dir(id).join(format!("dubbing.{lang}.json")))
+    }
+
+    pub fn dubbing_track_path(&self, id: Uuid, lang: &str) -> io::Result<PathBuf> {
+        Self::check_lang(lang)?;
+        Ok(self.audio_dir(id).join(format!("dubbing.{lang}.m4a")))
+    }
+
+    pub fn dubbing_segment_dir(&self, id: Uuid, lang: &str) -> io::Result<PathBuf> {
+        Self::check_lang(lang)?;
+        Ok(self.audio_dir(id).join(format!("dubbing.{lang}")))
+    }
+
+    pub async fn save_dubbing(&self, d: &Dubbing) -> io::Result<()> {
+        let path = self.dubbing_manifest_path(d.video_id, &d.target_language)?;
+        fs::create_dir_all(self.audio_dir(d.video_id)).await?;
+        let bytes = serde_json::to_vec(d).map_err(io::Error::other)?;
+        write_atomic(&path, &bytes).await
+    }
+
+    /// Manifest apa adanya; keberlakuannya terhadap terjemahan diperiksa pemanggil (`Dubbing::is_valid_for`).
+    pub async fn load_dubbing(&self, id: Uuid, lang: &str) -> io::Result<Option<Dubbing>> {
+        match fs::read(self.dubbing_manifest_path(id, lang)?).await {
+            Ok(b) => Ok(serde_json::from_slice(&b).ok()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Hapus manifest, trek, dan audio segmen satu bahasa. `true` bila manifestnya ada.
+    pub async fn delete_dubbing(&self, id: Uuid, lang: &str) -> io::Result<bool> {
+        let existed = match fs::remove_file(self.dubbing_manifest_path(id, lang)?).await {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        let _ = fs::remove_file(self.dubbing_track_path(id, lang)?).await;
+        let _ = fs::remove_dir_all(self.dubbing_segment_dir(id, lang)?).await;
+        Ok(existed)
+    }
+
+    /// Hapus semua dubbing satu media (transkrip sumbernya dihapus), tanpa menyentuh berkas lain di folder audio.
+    pub async fn delete_all_dubbings(&self, id: Uuid) -> io::Result<()> {
+        let mut rd = match fs::read_dir(self.audio_dir(id)).await {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        while let Some(e) = rd.next_entry().await? {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with("dubbing.") || name.starts_with(".dubbing.") {
+                let _ = if e.path().is_dir() { fs::remove_dir_all(e.path()).await } else { fs::remove_file(e.path()).await };
+            }
+        }
+        Ok(())
     }
 
     pub async fn delete_transcript(&self, id: Uuid) -> io::Result<()> {

@@ -5,7 +5,7 @@ use crate::{
     jobs::{Job, JobKind},
     media,
     options::{EffectiveOptions, ProcessingOptions, VideoOverrides, AUTO},
-    relay, sources, subtitles, transcript, translate, tus, upload,
+    dubbing, relay, sources, subtitles, transcript, translate, tus, upload,
     storage::MediaRecord,
     url_guard, SharedState,
 };
@@ -79,6 +79,10 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/media/:id/subtitle.vtt", get(subtitle_vtt))
         .route("/api/media/:id/subtitle.srt", get(subtitle_srt))
         .route("/api/translation", get(translation_status))
+        .route("/api/media/:id/dub", post(dub_media))
+        .route("/api/media/:id/dubbing", get(get_dubbing).delete(delete_dubbing))
+        .route("/api/media/:id/dubbing/audio", get(dubbing_audio))
+        .route("/api/tts", get(tts_status))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/:id", get(get_job))
         .route("/api/jobs/:id/cancel", post(cancel_job))
@@ -337,10 +341,13 @@ async fn delete_transcript(State(st): State<SharedState>, Path(id): Path<String>
         return Err(ApiError::NotFound);
     }
     st.jobs.purge_media_kind(id, JobKind::Translate).await?; // terjemahan berasal dari transkrip ini
+    st.jobs.purge_media_kind(id, JobKind::Dub).await?; // dubbing berasal dari terjemahannya
     st.storage.delete_transcript(id).await?; // folder subtitle (termasuk terjemahan) ikut dihapus
+    st.storage.delete_all_dubbings(id).await?;
     st.storage.update_record(id, |r| {
         r.transcript = None;
         r.translations.clear();
+        r.dubbings.clear();
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -519,10 +526,18 @@ async fn delete_translation(State(st): State<SharedState>, Path(id): Path<String
     let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
     let lang = lang_or_effective(&q, &st.effective_for(&rec).await.options.target_language)?;
     st.jobs.purge_media_kind(id, JobKind::Translate).await?;
-    if !st.storage.delete_translation(id, &lang).await? {
+    st.jobs.purge_media_kind(id, JobKind::Dub).await?; // dubbing bahasa ini berasal dari terjemahan ini
+    let existed = st.storage.delete_translation(id, &lang).await?;
+    st.storage.delete_dubbing(id, &lang).await?;
+    st.storage
+        .update_record(id, |r| {
+            r.translations.retain(|x| x.target_language != lang);
+            r.dubbings.retain(|x| x.target_language != lang);
+        })
+        .await?;
+    if !existed {
         return Err(ApiError::NotFound);
     }
-    st.storage.update_record(id, |r| r.translations.retain(|x| x.target_language != lang)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -570,4 +585,115 @@ async fn subtitle_vtt(State(st): State<SharedState>, Path(id): Path<String>, axu
 
 async fn subtitle_srt(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<Response, ApiError> {
     subtitle_file(&st, &id, &q, "srt").await
+}
+
+// ---------- dubbing (v0.5) ----------
+
+async fn tts_status(State(st): State<SharedState>) -> Json<serde_json::Value> {
+    let Some(engine) = &st.tts else {
+        return Json(json!({ "configured": false, "available": false, "provider": null, "default_voice": null, "reason": "Provider TTS belum dikonfigurasi (GENVORA_TTS_PROVIDER)." }));
+    };
+    let health = engine.health().await;
+    Json(json!({
+        "configured": true,
+        "available": health.is_ok(),
+        "provider": engine.info(),
+        "default_voice": engine.default_voice(),
+        "reason": health.err().map(|e| e.to_string()),
+    }))
+}
+
+async fn dub_media(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let id = parse_id(&id)?;
+    let engine = st.tts.as_ref().ok_or_else(|| ApiError::Disabled("Provider TTS belum dikonfigurasi (GENVORA_TTS_PROVIDER).".into()))?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let eff = st.effective_for(&rec).await;
+    // Saklar OFF (global atau per video) -> tidak ada job, tidak ada panggilan ke provider.
+    if !eff.options.translation_enabled {
+        return Err(ApiError::Conflict("Terjemahan dimatikan untuk video ini, jadi dubbing tidak dijalankan".into()));
+    }
+    if !eff.options.dubbing_enabled {
+        return Err(ApiError::Conflict("Dubbing dimatikan untuk video ini".into()));
+    }
+    let target = eff.options.target_language.clone();
+    engine.check_language(&target).map_err(ApiError::Conflict)?;
+    let voice = match q.get("voice").map(|v| v.trim().to_string()) {
+        Some(v) if !v.is_empty() => Some(v),
+        _ => engine.default_voice().map(str::to_string),
+    };
+    engine.check_voice(voice.as_deref()).map_err(ApiError::BadRequest)?;
+    let transcript = st.storage.load_transcript(id).await?.ok_or_else(|| ApiError::Conflict("Transkrip belum tersedia. Buat transkrip dan terjemahan terlebih dahulu.".into()))?;
+    let translation = st.storage.load_translation(id, &target).await?.ok_or_else(|| ApiError::Conflict("Terjemahan belum tersedia. Buat terjemahan terlebih dahulu.".into()))?;
+    if !translation.matches_transcript(id, &transcript, &target) {
+        return Err(ApiError::Conflict("Terjemahan sudah basi (transkrip berubah). Buat ulang terjemahan sebelum dubbing.".into()));
+    }
+    if !translation.segments.iter().any(|s| dubbing::usable_translation(s).is_some()) {
+        return Err(ApiError::Conflict("Tidak ada segmen terjemahan yang valid untuk didubbing".into()));
+    }
+    let duration = dubbing::media_duration(&rec, &transcript).ok_or_else(|| ApiError::Conflict("Durasi media tidak diketahui, jadi trek dubbing tidak dapat disinkronkan".into()))?;
+    if let Some(d) = st.storage.load_dubbing(id, &target).await? {
+        // Selesai untuk sidik jari yang sama dan treknya masih ada (atau memang tidak ada segmen yang muat).
+        let track_ok = d.count(dubbing::DubbedSegmentStatus::Ok) == 0
+            || st.storage.dubbing_track_path(id, &target).map(|p| p.is_file()).unwrap_or(false);
+        if d.is_valid_for(&translation, duration, &engine.info().id, voice.as_deref()) && d.is_finished() && track_ok {
+            return Err(ApiError::Conflict("Dubbing ke bahasa ini sudah ada. Hapus dulu untuk membuat ulang.".into()));
+        }
+    }
+    let job = st.jobs.enqueue_with(JobKind::Dub, Some(id), Some(json!({ "target": target, "voice": voice }))).await?;
+    // enqueue mengembalikan job aktif yang sudah ada; jangan diam-diam menganggapnya sama bila bahasa/suaranya beda.
+    let active = job.params.as_ref();
+    if active.and_then(|p| p["target"].as_str()) != Some(target.as_str()) || active.and_then(|p| p["voice"].as_str()) != voice.as_deref() {
+        return Err(ApiError::Conflict("Dubbing dengan bahasa atau suara lain sedang berjalan untuk video ini. Tunggu selesai atau batalkan dulu.".into()));
+    }
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+/// Dubbing yang masih berlaku untuk terjemahan segar saat ini (basi/berbeda versi -> tidak ada).
+/// Provider tidak perlu masih terkonfigurasi: hasil yang sudah dibuat tetap dapat diputar.
+async fn fresh_dubbing(st: &SharedState, rec: &MediaRecord, lang: &str) -> Result<Option<dubbing::Dubbing>, ApiError> {
+    let Some(d) = st.storage.load_dubbing(rec.id, lang).await? else { return Ok(None) };
+    let Some(transcript) = st.storage.load_transcript(rec.id).await? else { return Ok(None) };
+    let Some(t) = fresh_translation(st, rec.id, lang).await? else { return Ok(None) };
+    let Some(duration) = dubbing::media_duration(rec, &transcript) else { return Ok(None) };
+    // Provider/suara dari manifest sendiri: yang ditegakkan adalah sidik jari + konsistensi
+    // segmen terhadap terjemahan segar, bukan konfigurasi saat ini (sama seperti jalur baca terjemahan).
+    Ok(d.is_valid_for(&t, duration, d.provider.as_str(), d.voice.as_deref()).then_some(d))
+}
+
+async fn get_dubbing(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<Json<dubbing::Dubbing>, ApiError> {
+    let id = parse_id(&id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let lang = lang_or_effective(&q, &st.effective_for(&rec).await.options.target_language)?;
+    Ok(Json(fresh_dubbing(&st, &rec, &lang).await?.ok_or(ApiError::NotFound)?))
+}
+
+async fn delete_dubbing(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<StatusCode, ApiError> {
+    let id = parse_id(&id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let lang = lang_or_effective(&q, &st.effective_for(&rec).await.options.target_language)?;
+    st.jobs.purge_media_kind(id, JobKind::Dub).await?;
+    if !st.storage.delete_dubbing(id, &lang).await? {
+        return Err(ApiError::NotFound);
+    }
+    st.storage.update_record(id, |r| r.dubbings.retain(|x| x.target_language != lang)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Trek dubbing m4a dengan HTTP Range (pemutar menyinkronkannya dengan video di sisi klien).
+async fn dubbing_audio(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>, req: Request<Body>) -> Result<Response, ApiError> {
+    let id = parse_id(&id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let lang = lang_or_effective(&q, &st.effective_for(&rec).await.options.target_language)?;
+    let dub = fresh_dubbing(&st, &rec, &lang).await?.ok_or(ApiError::NotFound)?;
+    let path = st.storage.dubbing_track_path(id, &lang)?;
+    if dub.track_file.is_none() || tokio::fs::metadata(&path).await.map(|m| m.len() == 0).unwrap_or(true) {
+        return Err(ApiError::NotFound); // trek belum dibuat (mis. semua segmen unsyncable/gagal)
+    }
+    let res = ServeFile::new(path).oneshot(req).await.map_err(|e| ApiError::Internal(format!("{e:?}")))?;
+    let mut res = res.map(Body::new).into_response();
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/mp4"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(res)
 }

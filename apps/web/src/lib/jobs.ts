@@ -7,10 +7,20 @@ export function upsertJob(jobs: Job[], job: Job): Job[] {
   return next.slice().sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1));
 }
 
-/** Job terbaru untuk satu media (opsional: hanya jenis tertentu). */
-export function latestJobFor(jobs: Job[], mediaId: string, kind?: JobKind): Job | undefined {
+/** Bahasa tujuan di `params` job (terjemahan/dubbing), bila ada dan berupa teks. */
+export function jobTarget(job: Job): string | null {
+  const t = job.params?.target;
+  return typeof t === 'string' ? t : null;
+}
+
+/**
+ * Job terbaru untuk satu media (opsional: hanya jenis tertentu).
+ * `target` hanya diisi pemanggil yang memang per bahasa (panel dubbing): job bahasa lain
+ * tidak boleh menimpa panel bahasa yang sedang ditampilkan. Tanpa `target`, perilaku lama persis.
+ */
+export function latestJobFor(jobs: Job[], mediaId: string, kind?: JobKind, target?: string): Job | undefined {
   return jobs
-    .filter((j) => j.media_id === mediaId && (!kind || j.kind === kind))
+    .filter((j) => j.media_id === mediaId && (!kind || j.kind === kind) && (target === undefined || jobTarget(j) === target))
     .sort((a, b) => b.created_at - a.created_at || b.updated_at - a.updated_at)[0];
 }
 
@@ -21,6 +31,7 @@ export const KIND_LABEL: Record<JobKind, string> = {
   transcribe: 'Transkripsi',
   import_url: 'Impor dari tautan',
   translate: 'Terjemahan',
+  dub: 'Dubbing',
 };
 
 /** Nama host dari URL (untuk ditampilkan); kosong bila tidak valid. */
@@ -38,7 +49,7 @@ export const importUrlOf = (job: Job): string => (typeof job.params?.url === 'st
 
 export function progressLabel(job: Job): string {
   const verb =
-    job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'translate' ? 'Menerjemahkan' : job.kind === 'import_url' ? 'Mengunduh' : 'Mengonversi';
+    job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'import_url' ? 'Mengunduh' : job.kind === 'translate' ? 'Menerjemahkan' : job.kind === 'dub' ? 'Mendubbing' : 'Mengonversi';
   switch (job.status) {
     case 'queued':
       return 'Menunggu antrean';

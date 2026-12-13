@@ -17,6 +17,7 @@ pub enum JobKind {
     Transcribe,
     ImportUrl,
     Translate,
+    Dub,
 }
 
 impl JobKind {
@@ -26,6 +27,7 @@ impl JobKind {
             JobKind::Transcribe => "transcribe",
             JobKind::ImportUrl => "import_url",
             JobKind::Translate => "translate",
+            JobKind::Dub => "dub",
         }
     }
     fn parse(s: &str) -> Option<Self> {
@@ -34,6 +36,7 @@ impl JobKind {
             "transcribe" => Some(JobKind::Transcribe),
             "import_url" => Some(JobKind::ImportUrl),
             "translate" => Some(JobKind::Translate),
+            "dub" => Some(JobKind::Dub),
             _ => None,
         }
     }
@@ -92,7 +95,7 @@ const COLS: &str = "id, kind, media_id, status, progress, error, attempts, creat
 /// (mis. job versi lebih baru): baris seperti itu dilewati di semua jalur baca/antre dan
 /// tidak diubah (kecuali ikut terhapus bila medianya sendiri dihapus), agar satu baris asing tidak menggagalkan daftar job
 /// atau membuat worker mencoba menjalankan job yang tidak dikenalnya.
-const KNOWN_KINDS: &str = "kind IN ('prepare_playback', 'transcribe', 'import_url', 'translate')";
+const KNOWN_KINDS: &str = "kind IN ('prepare_playback', 'transcribe', 'import_url', 'translate', 'dub')";
 
 fn conv<E: std::error::Error + Send + Sync + 'static>(i: usize, e: E) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
@@ -337,7 +340,10 @@ impl JobManager {
         // Satu transaksi di koneksi yang sama, seperti `enqueue_with`: cek status, cek dedupe,
         // lalu ubah. Retry tidak boleh melewati dedupe enqueue — bila job lain dengan jenis+media
         // yang sama sudah aktif (queued/running), mengantrekan job lama ini akan menjalankan dua
-        // job yang sama bersamaan. `media_id IS ?3` juga mencakup job tanpa media (NULL).
+        // job yang sama bersamaan. Kriterianya persis `enqueue_with`: job bermedia menurut
+        // medianya, job tanpa media (impor URL) menurut parameternya — jadi retry impor satu URL
+        // tidak terhalang impor URL lain yang sedang aktif, dan job tanpa media tanpa parameter
+        // (NULL IS NULL) tetap dianggap sama.
         let outcome = self
             .db
             .call(move |c| {
@@ -349,7 +355,8 @@ impl JobManager {
                     return Ok(Err(ApiError::Conflict("Hanya job gagal atau dibatalkan yang dapat diulang".into())));
                 }
                 let active: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM jobs WHERE id<>?1 AND kind=?2 AND media_id IS ?3 AND status IN ('queued','running'))",
+                    "SELECT EXISTS(SELECT 1 FROM jobs WHERE id<>?1 AND kind=?2 AND status IN ('queued','running') AND \
+                     ((?3 IS NOT NULL AND media_id=?3) OR (?3 IS NULL AND media_id IS NULL AND params IS (SELECT params FROM jobs WHERE id=?1))))",
                     params![id.to_string(), job.kind.as_str(), job.media_id.map(|m| m.to_string())],
                     |r| r.get(0),
                 )?;

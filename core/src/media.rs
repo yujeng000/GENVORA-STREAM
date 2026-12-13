@@ -159,6 +159,35 @@ pub async fn probe(path: &Path) -> Result<MediaInfo, String> {
     parse_probe(&json)
 }
 
+/// Durasi berkas audio (detik) untuk segmen TTS dan trek dubbing. Berbeda dengan [`probe`],
+/// berkas audio-saja diterima; yang wajib ada adalah track audio dan durasi positif.
+pub async fn probe_duration(path: &Path) -> Result<f64, String> {
+    let mut cmd = Command::new("ffprobe");
+    cmd.args(["-v", "error", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_streams", "-i"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .map_err(|_| "ffprobe terlalu lama (timeout)".to_string())?
+        .map_err(|e| format!("ffprobe tidak dapat dijalankan: {e}"))?;
+    if !out.status.success() {
+        return Err("Audio tidak dapat dibaca ffprobe".into());
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| "Output ffprobe tidak valid".to_string())?;
+    parse_audio_duration(&v)
+}
+
+pub fn parse_audio_duration(v: &Value) -> Result<f64, String> {
+    let streams = v["streams"].as_array().ok_or("Output ffprobe tidak memiliki streams")?;
+    let audio = streams.iter().find(|s| s["codec_type"] == "audio").ok_or("Berkas tidak memiliki track audio")?;
+    let secs = |x: &Value| x.as_str().and_then(|d| d.parse::<f64>().ok());
+    match secs(&v["format"]["duration"]).or_else(|| secs(&audio["duration"])) {
+        Some(d) if d.is_finite() && d > 0.0 => Ok(d),
+        _ => Err("Durasi audio tidak diketahui".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +237,22 @@ mod tests {
         assert_eq!(i.video.fps, Some(29.97));
         assert_eq!(i.audio[0].language.as_deref(), Some("eng"));
         assert_eq!(i.duration_secs, Some(12.5));
+    }
+
+    #[test]
+    fn audio_duration_accepts_audio_only_and_rejects_the_rest() {
+        let v = json!({"streams":[{"codec_type":"audio","codec_name":"pcm_s16le"}],"format":{"duration":"2.500000"}});
+        assert_eq!(parse_audio_duration(&v).unwrap(), 2.5);
+        let v = json!({"streams":[{"codec_type":"audio","duration":"1.25"}],"format":{}});
+        assert_eq!(parse_audio_duration(&v).unwrap(), 1.25, "durasi stream bila format tidak punya");
+        for bad in [
+            json!({"streams":[{"codec_type":"video"}],"format":{"duration":"2.0"}}),
+            json!({"streams":[{"codec_type":"audio"}],"format":{"duration":"0"}}),
+            json!({"streams":[{"codec_type":"audio"}],"format":{}}),
+            json!({"format":{"duration":"2.0"}}),
+        ] {
+            assert!(parse_audio_duration(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

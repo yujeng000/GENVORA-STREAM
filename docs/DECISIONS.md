@@ -1,6 +1,6 @@
 # Keputusan Arsitektur (ADR ringkas)
 
-Status: **revisi 1, diperbarui saat v0.4**. Boleh diubah, tetapi ubah di sini dan di README sekaligus.
+Status: **revisi 1, diperbarui saat v0.5** (dubbing disesuaikan ke baseline v0.4 `b537faa`; lihat `docs/V0.5-B537FAA-REPORT.md`). Boleh diubah, tetapi ubah di sini dan di README sekaligus.
 
 | # | Keputusan | Alasan | Ditinjau ulang |
 |---|---|---|---|
@@ -45,3 +45,14 @@ Status: **revisi 1, diperbarui saat v0.4**. Boleh diubah, tetapi ubah di sini da
 | 39 | Tiga mesin terjemahan lokal: `hymt3` (Hy-MT3-1.8B GGUF lewat `llama-server`), `nllb` (worker Python NLLB-200 distilled 600M, protokol subset LibreTranslate) dan `ollama` (runtime; model dipilih lewat `GENVORA_TRANSLATION_MODEL`); LibreTranslate dan `mock` dipertahankan | Semua lokal dan tanpa API berbayar; model terjemahan khusus lebih akurat daripada model umum; adapter berbagi satu transport HTTP/1.0 (`translation/http.rs`) tanpa dependensi baru | LLM diprompt per segmen (konteks antarbaris tidak dipakai); NLLB berlisensi non-komersial; belum diuji dengan model asli |
 | 40 | whisper.cpp menjadi backend transkripsi bawaan; faster-whisper dipertahankan sebagai cadangan (`GENVORA_WHISPER_BACKEND=faster-whisper`) | whisper.cpp dipakai pemilik proyek dengan large-v3-turbo; cadangan menghindari kehilangan jalur yang sudah teruji | Dua backend dirawat |
 | 41 | `scripts/*.sh` memuat `.env` otomatis (`lib-env.sh`); variabel yang sudah diekspor menang | Sebelumnya `.env` tidak pernah terbaca sehingga pengaturan di dalamnya tidak berlaku | Backend dijalankan langsung lewat `cargo run` tetap hanya membaca environment |
+| 42 | v0.5: trek dubbing audio terpisah (`dubbing.<lang>.m4a`) yang disinkronkan elemen `<audio>` di pemutar, bukan mux MP4 | Asli/playback tidak ditimpa, tidak menggandakan video di disk, menghindari masalah codec/container; video jadi acuan, drift dikoreksi | Ekspor video mux bila pipeline audio stabil dan diminta |
+| 43 | Sinkronisasi: slot `[start, min(start berikut, durasi media))`; tempo hanya 1,0-1,25x, tidak pernah diperlambat; di atas batas `unsyncable` = hening + fallback subtitle | Tidak memotong kalimat, tidak menabrak segmen berikut, tidak ada perubahan kecepatan ekstrem; suara ditarik lebih mengganggu daripada jeda | Ukur dengan engine TTS nyata; batas bisa ditinjau dari data |
+| 44 | TTS: trait Rust `TtsProvider`; `mock` = nada sinus tiruan yang ditandai jujur, `local` = adapter HTTP loopback berprotokol proyek (`GET /health`, `POST /synthesize` -> byte audio), non-loopback opt-in, mati tanpa konfigurasi | Tidak ada engine lokal terpasang di lingkungan pengembangan; model besar/cloud berbayar tidak diizinkan tanpa persetujuan. Mock membuktikan pipeline tanpa mengklaim suara; local diuji stub saja | Pilih engine nyata setelah evaluasi kualitas/lisensi/biaya |
+| 45 | Status job tetap `queued/running/succeeded/failed/cancelled`; `succeeded` adalah "completed". Job `dub` tanpa migrasi DB; manifest JSON + ringkasan meta.json; sidik jari terjemahan+provider+suara | Konsisten DECISIONS #5/#22/#32; `jobs.kind` TEXT tanpa CHECK; hasil basi tidak disajikan | - |
+| 46 | Hasil parsial dubbing selalu disimpan dan trek dibangun dari segmen ok; retry hanya failed/pending; `unsyncable`/`skipped` bukan kegagalan job; override per video ditambah `dubbing_enabled` | Cermin prinsip terjemahan #36; pengguna tetap dapat menonton bagian yang berhasil | - |
+
+Catatan penyesuaian v0.5 ke baseline `b537faa`: keputusan dubbing sebelumnya bernomor #39–#43 di
+ZIP v0.5-merged (baseline lama); di repo ini #39–#41 sudah dipakai mesin terjemahan lokal,
+whisper.cpp bawaan, dan pemuatan `.env`, jadi dubbing dinomori ulang menjadi **#42–#46** dengan
+isi sama dan rujukan silang disesuaikan (#32 penyimpanan terjemahan, #36 resume terjemahan).
+#46 memperluas #34 (override per video kini mencakup `dubbing_enabled`).

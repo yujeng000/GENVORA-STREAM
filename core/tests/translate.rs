@@ -574,7 +574,12 @@ fn openapi_documents_every_v04_route() {
     for schema in ["VideoOverrides", "VideoSettingsResponse", "Translation", "TranslatedSegment", "TranslationStatus", "TranslationInfo"] {
         assert!(spec.contains(&format!("\n    {schema}:")), "skema {schema} belum ada");
     }
-    assert!(spec.contains("enum: [prepare_playback, transcribe, import_url, translate]"));
+    // Enum gabungan: kelima jenis job (impor v0.3.1 + terjemahan v0.4 + dubbing v0.5) harus ada
+    // di baris JobKind, urutannya bebas.
+    let job_kind = spec.lines().find(|l| l.trim_start().starts_with("JobKind:")).expect("skema JobKind belum ada");
+    for kind in ["prepare_playback", "transcribe", "import_url", "translate", "dub"] {
+        assert!(job_kind.contains(kind), "enum JobKind belum memuat {kind}: {job_kind}");
+    }
 }
 
 #[tokio::test]
