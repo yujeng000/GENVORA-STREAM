@@ -21,32 +21,22 @@ cp .env.example .env            # opsional, semua nilai punya default aman
 ./scripts/test.sh               # test Rust + Python + web;  E2E=1 ./scripts/test.sh  menambah test browser
 ```
 
-Terjemahan (v0.4) butuh provider yang dipilih sendiri; tanpa konfigurasi fitur ini mati dan tidak ada data yang dikirim:
+Terjemahan (v0.4) memakai mesin lokal yang Anda pilih; tanpa konfigurasi fitur ini mati dan tidak ada data yang dikirim. Tiga pilihan (detail dan cara memasangnya di `providers/translation/README.md`):
+
+- **Hy-MT3-1.8B** (Tencent, Apache-2.0) lewat llama.cpp: `GENVORA_TRANSLATION_PROVIDER=hymt3` dan `./scripts/translator.sh hymt3`
+- **NLLB-200 distilled 600M** (Meta, lisensi CC-BY-NC) lewat Transformers/PyTorch: `GENVORA_TRANSLATION_PROVIDER=nllb` dan `./scripts/translator.sh nllb`
+- **Ollama** (runtime; modelnya Anda pilih sendiri): `GENVORA_TRANSLATION_PROVIDER=ollama` dan `GENVORA_TRANSLATION_MODEL=<nama model>`
+
+Transkripsi memakai **whisper.cpp** (bawaan; biner dan model disiapkan sendiri) dan dijalankan terpisah. faster-whisper tersedia sebagai cadangan (`GENVORA_WHISPER_BACKEND=faster-whisper`, memasang dan mengunduh model sendiri):
 
 ```bash
-GENVORA_TRANSLATION_PROVIDER=mock ./scripts/dev.sh          # TIRUAN, hanya untuk mencoba alurnya
-GENVORA_TRANSLATION_PROVIDER=libretranslate GENVORA_TRANSLATION_URL=http://127.0.0.1:5000 ./scripts/dev.sh   # lihat providers/translation/README.md
+GENVORA_WHISPERCPP_MODEL=/path/whisper.cpp/models/ggml-large-v3-turbo.bin ./scripts/engine.sh   # terminal ke-2
+FAKE=1 ./scripts/engine.sh   # mesin palsu untuk mencoba alurnya tanpa model
 ```
 
-Transkripsi membutuhkan mesin lokal yang dijalankan terpisah:
+Langkah lengkap ada di `engines/whisper/README.md`. Pengaturan disimpan di berkas `.env` (salin dari `.env.example`); `dev.sh`, `engine.sh`, dan `translator.sh` membacanya otomatis.
 
-```bash
-./scripts/engine.sh          # terminal ke-2: mesin asli (pertama kali memasang faster-whisper dan mengunduh model ~460 MB)
-FAKE=1 ./scripts/engine.sh   # atau mesin palsu untuk mencoba alurnya tanpa model
-```
-
-Alternatif **whisper.cpp** (biner dan model disiapkan sendiri, tanpa unduhan otomatis):
-
-```bash
-GENVORA_WHISPER_BACKEND=whisper.cpp \
-GENVORA_WHISPERCPP_BIN=/path/whisper.cpp/build/bin/whisper-cli \
-GENVORA_WHISPERCPP_MODEL=/path/whisper.cpp/models/ggml-large-v3-turbo.bin \
-./scripts/engine.sh
-```
-
-Langkah lengkap ada di `engines/whisper/README.md`.
-
-Backend membaca environment variable (bukan berkas `.env` otomatis): `set -a; source .env; set +a` sebelum `cargo run`, atau ekspor langsung. Contoh dengan kata sandi:
+Backend (`cargo run`) sendiri hanya membaca environment variable; skrip `./scripts/*.sh` memuat `.env` untuknya. Contoh dengan kata sandi:
 
 ```bash
 GENVORA_PASSWORD='kata-sandi-anda' ./scripts/dev.sh
@@ -210,7 +200,7 @@ Adapter terpisah: video, TeraBox, translation, TTS.
 | Player | HTML5 Video, HLS.js |
 | Core backend | Rust, Axum, Tokio |
 | AI integration | Python (worker HTTP lokal) |
-| Speech recognition | faster-whisper (bawaan) atau whisper.cpp (`GENVORA_WHISPER_BACKEND=whisper.cpp`) |
+| Speech recognition | whisper.cpp (bawaan); faster-whisper sebagai cadangan (`GENVORA_WHISPER_BACKEND=faster-whisper`) |
 | Media processing | FFmpeg, FFprobe |
 | Extraction | yt-dlp dan adapter khusus |
 | Penyimpanan | Filesystem + sidecar `meta.json` (media); SQLite (job, sesi) |

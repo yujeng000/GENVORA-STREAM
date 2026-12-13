@@ -4,8 +4,13 @@
 //! timeout, validasi hasil kosong/tidak valid, pemetaan hasil ke segmen) dijaga di sini agar
 //! provider baru cukup mengimplementasikan [`TranslationProvider`].
 //! API key hanya hidup di sisi backend (lihat [`crate::config::Secret`]) dan tidak pernah masuk log/respons.
+pub mod http;
+pub mod hymt3;
+pub mod lang;
 pub mod libretranslate;
+pub mod llm;
 pub mod mock;
+pub mod ollama;
 
 use crate::{config::TranslationConfig, options::valid_language, transcript::clean_text};
 use serde::Serialize;
@@ -86,8 +91,11 @@ pub fn build_provider(cfg: &TranslationConfig) -> Result<Option<Arc<dyn Translat
     match cfg.provider.as_deref() {
         None => Ok(None),
         Some("mock") => Ok(Some(Arc::new(mock::MockProvider::new()))),
+        Some("hymt3") => Ok(Some(Arc::new(hymt3::HyMt3::new(cfg)?))),
+        Some("nllb") => Ok(Some(Arc::new(libretranslate::LibreTranslate::with_identity(cfg, "nllb", "NLLB-200 distilled 600M (lokal)", false, "http://127.0.0.1:8082")?))),
+        Some("ollama") => Ok(Some(Arc::new(ollama::Ollama::new(cfg)?))),
         Some("libretranslate") => Ok(Some(Arc::new(libretranslate::LibreTranslate::new(cfg)?))),
-        Some(other) => Err(format!("GENVORA_TRANSLATION_PROVIDER tidak dikenal: {other:?} (pilihan: mock, libretranslate)")),
+        Some(other) => Err(format!("GENVORA_TRANSLATION_PROVIDER tidak dikenal: {other:?} (pilihan: hymt3, nllb, ollama, libretranslate; mock hanya untuk pengujian)")),
     }
 }
 

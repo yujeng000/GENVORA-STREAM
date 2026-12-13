@@ -1,16 +1,17 @@
 # whisper: mesin transkripsi lokal (v0.3)
 
-Worker Python kecil berbasis stdlib (tanpa framework web) yang membungkus **faster-whisper**.
+Worker Python kecil berbasis stdlib (tanpa framework web) yang membungkus **whisper.cpp** (bawaan) atau **faster-whisper** (cadangan).
 Backend Rust memanggilnya lewat HTTP di loopback; keputusan desainnya ada di `docs/DECISIONS.md` (#2, #19).
 
 ## Menjalankan
 
 ```bash
-./scripts/engine.sh            # asli: memasang faster-whisper di .venv, model diunduh saat pertama dipakai
+./scripts/engine.sh            # asli: whisper.cpp (butuh GENVORA_WHISPERCPP_MODEL; lihat bagian whisper.cpp di bawah)
+GENVORA_WHISPER_BACKEND=faster-whisper ./scripts/engine.sh   # cadangan: memasang faster-whisper di .venv, model diunduh saat pertama dipakai
 FAKE=1 ./scripts/engine.sh     # palsu: segmen uji tiap 3 detik, untuk mencoba alur tanpa model
 ```
 
-- Python 3.9+. Model `small` (~460 MB) diunduh dari HuggingFace pada pemakaian pertama dan disimpan di `models/whisper/`.
+- Berlaku untuk backend cadangan faster-whisper: Python 3.9+. Model `small` (~460 MB) diunduh dari HuggingFace pada pemakaian pertama dan disimpan di `models/whisper/`.
   Tanpa internet, taruh model hasil konversi CTranslate2 di folder lokal dan set `GENVORA_WHISPER_MODEL=/path/ke/model`.
 - `--device auto` memakai GPU CUDA bila ada, selain itu CPU. Di CPU, `tiny`/`base` cepat, `small` kira-kira beberapa kali lebih lambat dari waktu nyata pada laptop biasa, `medium`+ tidak praktis tanpa GPU.
 - **`--audio-root` harus sama dengan `<GENVORA_STORAGE_DIR>/audio`** milik backend. Backend memeriksanya lewat `/health` dan menolak transkripsi bila berbeda.
@@ -36,7 +37,7 @@ python3 -m unittest discover -s engines/whisper/tests
 - `test_adapter.py`: adapter terhadap modul `faster_whisper` **palsu** (memastikan argumen dan pemetaan hasil benar).
 - **Belum ada test otomatis dengan model Whisper sungguhan** (butuh unduhan model). Cobalah sekali secara manual: `./scripts/engine.sh`, unggah video berbicara, klik "Buat transkrip".
 
-## Backend whisper.cpp
+## Backend whisper.cpp (bawaan)
 
 Bangun sendiri (folder di luar repo):
 
@@ -48,7 +49,6 @@ Bangun sendiri (folder di luar repo):
 
 Lalu dari folder proyek:
 
-    GENVORA_WHISPER_BACKEND=whisper.cpp \
     GENVORA_WHISPERCPP_BIN=/path/whisper.cpp/build/bin/whisper-cli \
     GENVORA_WHISPERCPP_MODEL=/path/whisper.cpp/models/ggml-small.bin \
     ./scripts/engine.sh

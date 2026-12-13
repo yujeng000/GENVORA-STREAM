@@ -23,10 +23,12 @@ impl std::fmt::Debug for Secret {
 /// Konfigurasi terjemahan (v0.4). Provider tidak diisi = terjemahan tidak dikonfigurasi.
 #[derive(Clone, Debug)]
 pub struct TranslationConfig {
-    /// `mock` atau `libretranslate`.
+    /// `hymt3`, `nllb`, `ollama`, `libretranslate`, atau `mock` (khusus pengujian).
     pub provider: Option<String>,
     pub url: Option<String>,
     pub api_key: Option<Secret>,
+    /// Nama model (wajib untuk `ollama`; opsional untuk `hymt3`).
+    pub model: Option<String>,
     pub timeout_secs: u64,
     /// Izinkan provider di host non-loopback (teks transkrip dikirim lewat jaringan).
     pub allow_remote: bool,
@@ -34,7 +36,7 @@ pub struct TranslationConfig {
 
 impl Default for TranslationConfig {
     fn default() -> Self {
-        Self { provider: None, url: None, api_key: None, timeout_secs: 30, allow_remote: false }
+        Self { provider: None, url: None, api_key: None, model: None, timeout_secs: 30, allow_remote: false }
     }
 }
 
@@ -153,6 +155,7 @@ impl Config {
             provider: get("GENVORA_TRANSLATION_PROVIDER").map(|p| p.trim().to_ascii_lowercase()).filter(|p| p != "off" && p != "none"),
             url: get("GENVORA_TRANSLATION_URL"),
             api_key: get("GENVORA_TRANSLATION_API_KEY").map(Secret::new),
+            model: get("GENVORA_TRANSLATION_MODEL"),
             timeout_secs: num("GENVORA_TRANSLATION_TIMEOUT_SECS")?.unwrap_or(30).clamp(1, 300),
             allow_remote: flag("GENVORA_TRANSLATION_ALLOW_REMOTE", false),
         };
