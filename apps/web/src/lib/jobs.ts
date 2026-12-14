@@ -1,9 +1,21 @@
 import type { Job, JobKind, JobStatus, MediaRecord } from '../types';
 import { isActiveJob } from '../types';
 
-/** Ganti job berdasarkan id (atau tambahkan), terbaru di atas. Murni, tidak mengubah input. */
+/**
+ * Ganti job berdasarkan id (atau tambahkan), terbaru di atas. Murni, tidak mengubah input.
+ *
+ * Snapshot basi diabaikan: respons HTTP (mis. cancel yang masih "running") dapat
+ * tiba sesudah event SSE terminal untuk job yang sama, dan `updated_at` hanya
+ * beresolusi detik sehingga tidak bisa membedakannya. Yang membedakan adalah
+ * siklus jobnya: attempts tidak pernah turun, dan sesudah terminal job hanya
+ * bisa kembali "queued" (retry) atau "running" dengan attempts yang naik.
+ */
 export function upsertJob(jobs: Job[], job: Job): Job[] {
-  const next = jobs.some((j) => j.id === job.id) ? jobs.map((j) => (j.id === job.id ? job : j)) : [job, ...jobs];
+  const cur = jobs.find((j) => j.id === job.id);
+  if (cur && (job.attempts < cur.attempts || (!isActiveJob(cur) && job.status === 'running' && job.attempts === cur.attempts))) {
+    return jobs;
+  }
+  const next = cur ? jobs.map((j) => (j.id === job.id ? job : j)) : [job, ...jobs];
   return next.slice().sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1));
 }
 

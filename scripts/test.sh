@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Menjalankan semua test (Rust, Python, web). Tambahkan E2E=1 untuk test browser (butuh playwright + chromium + ffmpeg).
+# Menjalankan semua test (Rust, Python, web). Tambahkan E2E=1 untuk test browser penuh
+# (butuh tests/end-to-end/requirements.txt + Chromium/Chrome + ffmpeg; lihat docs/E2E.md).
+# python3 yang dipakai adalah yang ada di PATH, jadi aktifkan venv E2E lebih dulu bila memakainya.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 echo "== Rust =="; cargo test

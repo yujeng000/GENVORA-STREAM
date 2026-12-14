@@ -1,0 +1,2 @@
+# Versi yang benar-benar dipakai memverifikasi v0.8 (lihat docs/V0.8-TEST-REPORT.md).
+playwright==1.66.0

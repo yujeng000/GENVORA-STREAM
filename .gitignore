@@ -17,3 +17,4 @@ engines/whisper/.venv/
 providers/translation/nllb/.venv/
 __pycache__/
 *.pyc
+tests/end-to-end/artifacts/

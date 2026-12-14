@@ -544,7 +544,7 @@ async fn local_adapter_synthesizes_over_http_and_never_leaks_the_api_key() {
 #[test]
 fn openapi_documents_every_v05_route_and_schema() {
     let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../shared/contracts/openapi.yaml")).unwrap();
-    assert!(spec.contains("version: 0.7.0"));
+    assert!(spec.contains("version: 0.8.0"));
     for path in ["/api/media/{id}/dub", "/api/media/{id}/dubbing", "/api/media/{id}/dubbing/audio", "/api/tts"] {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");
     }

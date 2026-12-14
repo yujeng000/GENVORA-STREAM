@@ -5,7 +5,7 @@
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
 **Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Inventaris audit komponen pihak ketiga ada di [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — bukan SBOM lengkap dan bukan klaim aman-komersial; pemeriksaan sebelum rilis tetap perlu.
-**Versi saat ini:** v0.7 (Stabilization) di atas v0.6 `f9acbb7`: penolakan Host/Origin asing, sesi terikat kata sandi (login ulang sekali), batas probe/playlist/worker/tus/disk impor, validasi ulang URL yt-dlp, header keamanan/CSP, dan dokumentasi instalasi/deployment/cadangan/lisensi — tanpa fitur besar, migrasi, atau model baru, di samping seluruh pipeline v0.6. Batas penting: **tidak ada engine/suara TTS nyata yang dibundel atau teruji** (`mock` hanya nada sinus tiruan), yt-dlp tetap mengikuti redirect sendiri, dan ini bukan rilis publik. Lihat [Status v0.7](#status-v07), `V0.7-RELEASE-NOTES.md`, `docs/INSTALL-UBUNTU.md`, `docs/DEPLOYMENT.md`, `docs/BACKUP-RESTORE.md`.
+**Versi saat ini:** v0.8 (E2E browser penuh) di atas v0.7 `c4411ff`: alur pengguna utama terbukti di Chromium nyata (termasuk HLS/relay dan CSP, gagal/retry/batal, pencabutan sesi), satu perbaikan snapshot status job yang ditemukan E2E, dan dokumentasi cara menjalankan ulang — tanpa fitur besar, migrasi, atau model baru, di samping seluruh pipeline v0.7. Batas penting: **tidak ada engine/suara TTS nyata yang dibundel atau teruji** (`mock` hanya nada sinus tiruan), bahan E2E lokal deterministik (bukan situs/model nyata), yt-dlp tetap mengikuti redirect sendiri, dan ini bukan rilis publik. Lihat [Status v0.8](#status-v08), `V0.8-RELEASE-NOTES.md`, `docs/E2E.md`.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -348,12 +348,29 @@ nyata tetap belum terverifikasi.
 ### v0.7: Stabilization ✅ (dengan catatan)
 Audit dan perbaikan keamanan, batas sumber daya, ketahanan skrip smoke E2E, dokumentasi instalasi Ubuntu/deployment/cadangan, dan inventaris lisensi. Lihat `V0.7-RELEASE-NOTES.md`.
 
-Belum: suara TTS natural, E2E browser yang diklaim lulus di dokumen ini, SBOM lengkap/pemeriksaan hukum, rilis publik.
+Belum saat itu: suara TTS natural, E2E browser yang diklaim lulus, SBOM lengkap/pemeriksaan hukum, rilis publik.
 
-### v0.8–v1.0
-Belum diinstruksikan. Kandidat yang tersisa dari catatan v0.7: suara nyata, E2E penuh, SBOM, dan keputusan rilis publik.
+### v0.8: E2E browser penuh ✅ (dengan catatan)
+Smoke lama dijalankan apa adanya di Chromium nyata, lalu ditambah HLS/relay dan CSP,
+gagal/retry/batal, Pustaka/navigasi, viewport sempit, dan pencabutan sesi; satu bug
+snapshot status job diperbaiki dengan regresi. Lihat `V0.8-RELEASE-NOTES.md` dan `docs/E2E.md`.
+
+Belum: suara TTS natural, situs/model nyata, Firefox/Safari/ponsel nyata, SBOM, rilis publik.
+
+### v0.9–v1.0
+Belum diinstruksikan. Kandidat yang tersisa: suara nyata, SBOM, dan keputusan rilis publik.
 
 ## 13. Kriteria Selesai
+
+### v0.8 (E2E browser penuh, dengan catatan)
+
+| # | Kriteria | Bukti |
+|---|---|---|
+| 1 | Langkah lama 1–17 plus 6b dan langkah baru 18–25 lulus dua run penuh berturut-turut | `docs/V0.8-TEST-REPORT.md` |
+| 2 | HLS relay/langsung dan MP4 lintas-origin benar-benar maju tanpa pelanggaran CSP | langkah 18–20, `docs/E2E.md` |
+| 3 | Gagal/retry/batal, Pustaka/404/viewport, sesi dicabut saat kata sandi berubah | langkah 21–25 |
+| 4 | Bug yang ditemukan diperbaiki sekecil mungkin dengan regresi | `docs/V0.8-CHANGES.md`, Vitest jobs |
+| 5 | **Suara natural, situs/model nyata, browser/perangkat lain, rilis publik** | **Tidak diklaim** |
 
 ### v0.7 (stabilisasi, dengan catatan)
 
@@ -442,6 +459,20 @@ Belum diinstruksikan. Kandidat yang tersisa dari catatan v0.7: suara nyata, E2E 
 - Ekspor video dubbing: setelah pipeline audio stabil.
 
 ---
+
+## Status v0.8
+
+E2E browser penuh di atas `c4411ff`, tanpa migrasi dan tanpa fitur besar: smoke lama
+plus HLS/relay dan CSP, gagal/retry/batal, Pustaka/navigasi/viewport sempit, pencabutan
+sesi, diagnostik kegagalan, Playwright yang dipin, dan perbaikan snapshot status job basi
+yang ditemukan E2E. Konfigurasi v0.7 tidak perlu diubah. Rincian:
+`V0.8-RELEASE-NOTES.md`, `docs/V0.8-CHANGES.md`, `docs/E2E.md`; hasil pengujian final
+hanya di `docs/V0.8-TEST-REPORT.md`.
+
+**Batas jujur:** bahan lokal deterministik (fake/mock/yt-dlp palsu), satu Chromium
+desktop; situs/model nyata, suara natural, Firefox/Safari/ponsel nyata, SBOM/CVE, MSRV
+Rust 1.75, dan rilis publik tidak diklaim. Downgrade kode ke v0.7 kompatibel data,
+cadangan `storage/` tetap dianjurkan.
 
 ## Status v0.7
 

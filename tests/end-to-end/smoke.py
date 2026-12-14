@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-"""Test E2E browser (Playwright + Chromium) untuk v0.7 (mencakup v0.1-v0.6; v0.7 stabilisasi, tanpa fitur baru).
+"""Test E2E browser penuh (Playwright + Chromium) untuk v0.8 (mencakup v0.1-v0.7).
 
 Fase A (tanpa kata sandi): saklar terjemahan/dubbing, upload tus (termasuk koneksi diputus di tengah),
 konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, impor dari tautan (yt-dlp palsu), transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
 Fase B (dengan kata sandi): login, sesi bertahan, transkripsi + subtitle di bawah autentikasi, logout.
 Fase C (v0.4, provider terjemahan TIRUAN `mock`): terjemahkan dari UI, subtitle bilingual di video, override per video, bertahan setelah restart.
 Fase D (v0.5, provider TTS TIRUAN `mock` = nada, bukan suara): buat dubbing dari UI, putar trek dubbing yang disinkronkan, kembali ke audio asli, bertahan setelah reload, hapus; lalu v0.6: halaman Provider (rantai mock ditandai tiruan, riwayat percobaan, saringan jenis) dan saringan riwayat Antrean.
+Fase E (v0.8): HLS tanpa CORS lewat relay, MP4 lintas-origin langsung lalu relay, HLS langsung ber-CORS
+tanpa relay; video harus benar-benar maju dan tidak boleh ada pelanggaran CSP.
+Fase F (v0.8): job gagal lalu retry, pembatalan job berjalan, hapus media, 404, semua halaman utama,
+viewport sempit. Fase B ditambah pencabutan sesi setelah kata sandi berubah.
+Setiap fase juga diperiksa bersih: tanpa pageerror, pelanggaran CSP, atau error console/jaringan
+tak terduga (galat yang sengaja dipicu diizinkan sempit per fase). Bila gagal, screenshot,
+diagnostik, dan log disimpan ke tests/end-to-end/artifacts/ (atau GENVORA_E2E_ARTIFACTS).
 Mesin transkripsi yang dipakai adalah worker Python sungguhan dalam mode --fake (tanpa model).
+Bahan HLS/MP4 dibuat lokal oleh FFmpeg; tidak ada situs, model, atau data pribadi yang disentuh.
 
-Prasyarat: pip install playwright && playwright install chromium; ffmpeg; dependensi web terpasang
+Prasyarat: pip install -r tests/end-to-end/requirements.txt && playwright install chromium
+(atau GENVORA_E2E_CHROMIUM ke Chrome/Chromium terpasang); ffmpeg; dependensi web terpasang
 (`npm install` di apps/web) dan toolchain Rust. Backend dibangun oleh skrip ini, dan apps/web/dist
 dibangun ulang otomatis bila tidak ada atau lebih lama dari sumber web.
 Variabel GENVORA_* warisan dari terminal sengaja dibuang agar konfigurasi pribadi tidak mengubah test.
@@ -17,7 +26,7 @@ GENVORA_E2E_CHROMIUM (path biner Chromium yang sudah ada, sebagai pengganti undu
 Log backend/mesin/server file disimpan sementara dan ekornya dicetak bila test gagal.
 Jalankan: python3 tests/end-to-end/smoke.py
 """
-import os, pathlib, shutil, subprocess, sys, tempfile, time, urllib.request
+import functools, http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -25,12 +34,15 @@ PORT = int(os.environ.get("GENVORA_E2E_PORT", "18080"))
 FILE_PORT = int(os.environ.get("GENVORA_E2E_FILE_PORT", "18081"))
 ENGINE_PORT = int(os.environ.get("GENVORA_E2E_ENGINE_PORT", "18090"))
 CHROMIUM = os.environ.get("GENVORA_E2E_CHROMIUM") or None
+ARTIFACTS = pathlib.Path(os.environ.get("GENVORA_E2E_ARTIFACTS", ROOT / "tests/end-to-end/artifacts"))
 # Konfigurasi GENVORA_* pribadi (provider, kata sandi, storage, ...) tidak boleh bocor ke test;
 # variabel E2E di atas sudah dibaca lebih dulu. Tiap fase memasang GENVORA_* miliknya sendiri.
 BASE_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GENVORA_")}
 BASE = f"http://127.0.0.1:{PORT}"
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="genvora-e2e-"))
 procs, log_paths, log_handles = [], [], []
+diagnostics, open_pages = [], []   # bukti per fase: pageerror, console, jaringan gagal, HTTP >= 400
+browser_version = None
 
 def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True, env=BASE_ENV)
@@ -66,8 +78,8 @@ def wait_ready(p, url, tries, label):
         except Exception: time.sleep(0.25)
     sys.exit(f"{label} tidak siap")
 
-def start_engine(name):
-    p = spawn([sys.executable, str(ROOT / "engines/whisper/server.py"), "--fake", "--port", str(ENGINE_PORT),
+def start_engine(name, delay=0.0):
+    p = spawn([sys.executable, str(ROOT / "engines/whisper/server.py"), "--fake", "--fake-delay", str(delay), "--port", str(ENGINE_PORT),
                "--audio-root", str(tmp / name / "audio")], f"engine-{name}")
     return wait_ready(p, f"http://127.0.0.1:{ENGINE_PORT}/health", 40, "mesin")
 
@@ -97,7 +109,12 @@ def dump_logs():
             print("\n".join(text.splitlines()[-40:]), file=sys.stderr)
 
 def launch(p):
-    return p.chromium.launch(**({"executable_path": CHROMIUM} if CHROMIUM else {}))
+    global browser_version
+    b = p.chromium.launch(**({"executable_path": CHROMIUM} if CHROMIUM else {}))
+    if browser_version is None:
+        browser_version = b.version
+        print(f"browser: Chromium/Chrome {browser_version} ({CHROMIUM or 'unduhan Playwright'})")
+    return b
 
 def cues_loaded(pg, timeout=15000):
     """Subtitle benar-benar dimuat browser dari /transcript.vtt (bukan sekadar elemen <track>)."""
@@ -107,8 +124,93 @@ def cues_loaded(pg, timeout=15000):
 
 def video_plays(pg, timeout=15000):
     pg.wait_for_selector("video", timeout=timeout)
-    pg.wait_for_function("document.querySelector('video').readyState>=1", timeout=timeout)
+    pg.wait_for_function("() => document.querySelector('video').readyState>=1", timeout=timeout)
     assert not pg.evaluate("!!document.querySelector('video').error"), "elemen video melaporkan error"
+
+def watch(pg, fase):
+    """Catat semua sinyal kegagalan browser satu fase; diperiksa check_clean()."""
+    rec = {"fase": fase, "pageerror": [], "console": [], "requestfailed": [], "http": []}
+    diagnostics.append(rec); open_pages.append(pg)
+    pg.on("pageerror", lambda e: rec["pageerror"].append(str(e)))
+    def on_console(m):
+        if m.type == "error":
+            rec["console"].append(f"{m.text} @ {(m.location or {}).get('url', '')}")
+    pg.on("console", on_console)
+    pg.on("requestfailed", lambda r: rec["requestfailed"].append(f"{r.method} {r.url} {r.failure}"))
+    pg.on("response", lambda r: r.status >= 400 and rec["http"].append(f"{r.status} {r.request.method} {r.url}"))
+    return rec
+
+# Respons galat yang memang bagian dari alur normal: manifest dubbing yang belum
+# ada dijawab 404 dan UI menafsirkannya sebagai "belum ada" (lihat Watch.tsx).
+ALLOW_COMMON = ("404|/dubbing?lang=",)  # "a|b" = semua potongan harus ada
+
+def check_clean(rec, allow=()):
+    """Tidak ada pageerror, pelanggaran CSP, atau error console/jaringan tak terduga.
+
+    `allow` adalah potongan URL yang sempit untuk galat yang sengaja dipicu fase
+    itu (mis. kata sandi salah, unggahan yang diputus); CSP tidak pernah diizinkan.
+    """
+    allowed = ALLOW_COMMON + tuple(allow)
+    bad = []
+    bad += [f"pageerror: {x}" for x in rec["pageerror"]]
+    for kind in ("console", "requestfailed", "http"):
+        for x in rec[kind]:
+            # ERR_ABORTED = permintaan panjang (SSE, media) yang ditutup browser saat navigasi.
+            if kind == "requestfailed" and x.endswith("net::ERR_ABORTED"):
+                continue
+            if "Content Security Policy" in x or not any(all(part in x for part in a.split("|")) for a in allowed):
+                bad.append(f"{kind}: {x}")
+    assert not bad, f"fase {rec['fase']} tidak bersih:\n" + "\n".join(bad)
+
+def save_artifacts():
+    """Screenshot + diagnostik + log saat gagal, agar kegagalan bisa didiagnosis."""
+    try:
+        dest = ARTIFACTS / time.strftime("%Y%m%d-%H%M%S")
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "diagnostics.json").write_text(json.dumps({"browser": browser_version, "fases": diagnostics}, indent=2))
+        for i, pg in enumerate(open_pages):
+            try:
+                if not pg.is_closed():
+                    pg.screenshot(path=str(dest / f"page-{i}.png"))
+                    (dest / f"page-{i}.url.txt").write_text(pg.url)
+            except Exception:
+                pass
+        for path in log_paths:
+            try: shutil.copy(path, dest / path.name)
+            except OSError: pass
+        print(f"artefak kegagalan: {dest}", file=sys.stderr)
+    except Exception as e:
+        print(f"gagal menyimpan artefak: {e}", file=sys.stderr)
+
+class FileHandler(http.server.SimpleHTTPRequestHandler):
+    """Server sumber lokal. /cors/... memberi Access-Control-Allow-Origin (sumber
+    yang ramah CORS); jalur lain tidak, seperti sumber HLS pada umumnya."""
+    def log_message(self, *a):
+        pass
+    def translate_path(self, path):
+        self._cors = path.startswith("/cors/")
+        return super().translate_path(path[5:] if self._cors else path)
+    def end_headers(self):
+        if getattr(self, "_cors", False):
+            self.send_header("Access-Control-Allow-Origin", "*")
+        super().end_headers()
+
+def serve_files():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", FILE_PORT), functools.partial(FileHandler, directory=str(tmp)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+def video_advances(pg, timeout=20000):
+    """Video benar-benar maju, bukan hanya metadata terbaca."""
+    pg.wait_for_selector("video", timeout=timeout)
+    pg.wait_for_function("() => document.querySelector('video').readyState >= 2", timeout=timeout)
+    assert not pg.evaluate("!!document.querySelector('video').error"), "elemen video melaporkan error"
+    pg.evaluate("() => { const v = document.querySelector('video'); v.muted = true; return v.play(); }")
+    pg.wait_for_function("() => document.querySelector('video').currentTime > 0.5", timeout=timeout)
+    at = pg.evaluate("document.querySelector('video').currentTime")
+    pg.evaluate("document.querySelector('video').pause()")
+    return at
+
 
 try:
     ensure_web_dist()
@@ -128,6 +230,13 @@ try:
     panjang = tmp / "panjang.mp4"   # 14 dtk -> mesin fake menghasilkan 5 segmen (tiap 3 dtk)
     ffmpeg("-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=14", "-f", "lavfi", "-i", "sine=duration=14",
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", "-shortest", str(panjang))
+
+    hls_dir = tmp / "hls"; hls_dir.mkdir()
+    ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x180:rate=15:duration=8", "-f", "lavfi", "-i", "sine=duration=8",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30", "-keyint_min", "30", "-sc_threshold", "0",
+           "-c:a", "aac", "-shortest", "-hls_time", "2", "-hls_playlist_type", "vod",
+           "-hls_segment_filename", str(hls_dir / "seg%03d.ts"), str(hls_dir / "stream.m3u8"))
+    assert (hls_dir / "stream.m3u8").is_file() and len(list(hls_dir.glob("seg*.ts"))) >= 3
 
     # yt-dlp PALSU: `--version`, `-J` (info), dan unduh (menyalin kecil.mp4 ke path -o). yt-dlp asli tidak diuji di sini.
     fake = tmp / "fake-yt-dlp"
@@ -149,21 +258,22 @@ cp '{mp4}' "$out"
     # ===== FASE A =====
     eng = start_engine("a")
     srv = start_server("a", GENVORA_ALLOW_PRIVATE_URLS="1", GENVORA_YTDLP_ENABLED="1", GENVORA_YTDLP_BIN=str(fake))
-    files = spawn([sys.executable, "-m", "http.server", str(FILE_PORT), "--bind", "127.0.0.1", "--directory", str(tmp)], "files")
-    time.sleep(0.6)
+    files = serve_files()
 
     with sync_playwright() as p:
         b = launch(p); ctx = b.new_context(); pg = ctx.new_page()
-        errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
+        rec = watch(pg, "A")
 
         # 1. saklar terjemahan/dubbing
         pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": True, "subtitle_mode": "both", "target_language": "id"})
         pg.goto(BASE + "/settings"); pg.wait_for_selector(".lanes")
         sw = lambda n: pg.locator(f'.lanes [role=switch][aria-label^="{n}"]')
         assert sw("Terjemahan").get_attribute("aria-checked") == "true"
-        sw("Terjemahan").click(); pg.wait_for_timeout(400)
-        assert sw("Dubbing").get_attribute("aria-checked") == "false" and sw("Dubbing").is_disabled()
-        sw("Terjemahan").click(); pg.wait_for_timeout(400)
+        sw("Terjemahan").click()
+        expect(sw("Dubbing")).to_have_attribute("aria-checked", "false")
+        expect(sw("Dubbing")).to_be_disabled()
+        sw("Terjemahan").click()
+        expect(sw("Terjemahan")).to_have_attribute("aria-checked", "true")
         assert pg.locator(".lanes-foot strong").inner_text() == "Dubbing AI"
         print("OK 1  saklar terjemahan/dubbing")
 
@@ -228,7 +338,7 @@ cp '{mp4}' "$out"
         assert "Segmen uji 1" in pg.locator(".tp-list li").first.inner_text()
         n = cues_loaded(pg); assert n == 5, n
         pg.locator(".tp-list li").nth(2).locator("button").click()                  # segmen ke-3 mulai di 6 dtk
-        pg.wait_for_function("Math.abs(document.querySelector('video').currentTime - 6) < 0.6")
+        pg.wait_for_function("() => Math.abs(document.querySelector('video').currentTime - 6) < 0.6")
         pg.wait_for_selector(".tp-list li[data-active='true']")
         pg.wait_for_timeout(500)
         active = pg.evaluate("Array.from(document.querySelector('video').textTracks[0].activeCues).map(c => c.text.trim())")
@@ -246,9 +356,9 @@ cp '{mp4}' "$out"
         pg.goto(BASE + "/settings"); pg.wait_for_selector(".lanes"); pg.click("label:has-text('Asli + terjemahan') input"); pg.wait_for_timeout(400)
         print("OK 8  mode subtitle mengatur tampilan di video")
 
-        assert not errors, errors
+        check_clean(rec, allow=("/api/tus/",))   # PATCH yang sengaja diputus pada langkah 3
         b.close()
-    stop(files); stop(srv); stop(eng)
+    files.shutdown(); files.server_close(); stop(srv); stop(eng)
 
 
     # ===== FASE C: terjemahan v0.4 (provider mock; bukan terjemahan nyata) =====
@@ -256,7 +366,7 @@ cp '{mp4}' "$out"
     srv = start_server("c", GENVORA_TRANSLATION_PROVIDER="mock")
     with sync_playwright() as p:
         b = launch(p); pg = b.new_page()
-        errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
+        rec = watch(pg, "C")
         pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
         pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
         pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
@@ -272,7 +382,7 @@ cp '{mp4}' "$out"
         pg.wait_for_selector(".tr-result", timeout=30000)
         assert "5 dari 5 segmen diterjemahkan ke Indonesia" in pg.locator(".tr-result").inner_text()
         pg.wait_for_selector(".tp-list .tr-line", timeout=10000)
-        pg.wait_for_function("document.querySelector('video').textTracks[0]?.label.includes('+')", timeout=15000)
+        pg.wait_for_function("() => document.querySelector('video').textTracks[0]?.label.includes('+')", timeout=15000)
         texts = pg.evaluate("""() => { const t = document.querySelector('video').textTracks[0]; t.mode = 'hidden';
             return Array.from(t.cues).map(c => c.text); }""")
         assert len(texts) == 5 and texts[0].startswith("Segmen uji 1") and "[id] Segmen uji 1" in texts[0], texts
@@ -322,13 +432,14 @@ cp '{mp4}' "$out"
     srv = start_server("c", GENVORA_TRANSLATION_PROVIDER="mock")
     with sync_playwright() as p:
         b = launch(p); pg = b.new_page()
+        rec_c2 = watch(pg, "C-restart")
         pg.goto(BASE + f"/watch/{vid}"); pg.wait_for_selector("#tr-target")
         assert pg.locator("#tr-target").input_value() == "en", "override harus bertahan setelah restart"
         pg.select_option("#tr-target", "__follow__"); pg.wait_for_timeout(500)
         pg.wait_for_selector(".tr-result"); assert "Indonesia" in pg.locator(".tr-result").inner_text(), "hasil terjemahan dimuat kembali setelah restart"
         cues_loaded(pg)
         print("OK 13 override dan hasil terjemahan bertahan setelah reload dan restart")
-        assert not errors, errors
+        check_clean(rec); check_clean(rec_c2)
         b.close()
     stop(srv); stop(eng)
 
@@ -337,7 +448,7 @@ cp '{mp4}' "$out"
     srv = start_server("d", GENVORA_TRANSLATION_PROVIDER="mock", GENVORA_TTS_PROVIDER="mock")
     with sync_playwright() as p:
         b = launch(p); pg = b.new_page()
-        errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
+        rec = watch(pg, "D")
         pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
         pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
         pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
@@ -369,21 +480,21 @@ cp '{mp4}' "$out"
         # 15. audio Dubbing disinkronkan (video dibisukan, subtitle tetap), lalu kembali ke Asli
         assert cues_loaded(pg) == 5
         pg.click(".dub-panel [data-audio='dubbed']")
-        pg.wait_for_selector("audio")
-        pg.wait_for_function("document.querySelector('audio').readyState >= 1 && document.querySelector('video').muted", timeout=15000)
+        pg.wait_for_selector("audio", state="attached")  # elemen audio dubbing memang tidak ditampilkan
+        pg.wait_for_function("() => document.querySelector('audio').readyState >= 1 && document.querySelector('video').muted", timeout=15000)
         assert "/dubbing/audio?lang=id" in pg.evaluate("document.querySelector('audio').src")
         assert pg.locator("track").count() == 1 and cues_loaded(pg) == 5, "subtitle mengikuti pengaturan pengguna, bukan pilihan audio"
         pg.evaluate("document.querySelector('video').currentTime = 6")
-        pg.wait_for_function("Math.abs(document.querySelector('audio').currentTime - 6) < 0.6", timeout=10000)
+        pg.wait_for_function("() => Math.abs(document.querySelector('audio').currentTime - 6) < 0.6", timeout=10000)
         pg.evaluate("document.querySelector('video').play()")
-        pg.wait_for_function("!document.querySelector('video').paused && !document.querySelector('audio').paused", timeout=10000)
-        pg.wait_for_function("document.querySelector('video').currentTime > 6.5", timeout=10000)
+        pg.wait_for_function("() => !document.querySelector('video').paused && !document.querySelector('audio').paused", timeout=10000)
+        pg.wait_for_function("() => document.querySelector('video').currentTime > 6.5", timeout=10000)
         drift = pg.evaluate("Math.abs(document.querySelector('video').currentTime - document.querySelector('audio').currentTime)")
         assert drift < 0.75, f"trek dubbing melenceng {drift} dtk dari video"
         pg.evaluate("document.querySelector('video').pause()")
-        pg.wait_for_function("document.querySelector('audio').paused", timeout=10000)
+        pg.wait_for_function("() => document.querySelector('audio').paused", timeout=10000)
         pg.click(".dub-panel button:has-text('Kembali ke audio asli')")
-        pg.wait_for_function("!document.querySelector('audio') && !document.querySelector('video').muted", timeout=10000)
+        pg.wait_for_function("() => !document.querySelector('audio') && !document.querySelector('video').muted", timeout=10000)
         print(f"OK 15 trek dubbing disinkronkan (drift {drift:.2f} dtk), kembali ke audio asli")
 
         # 16. bertahan setelah reload, tampil di Antrean, lalu dihapus dua langkah
@@ -396,7 +507,7 @@ cp '{mp4}' "$out"
         pg.click(".dub-panel button:has-text('Hapus dubbing')")
         assert pg.locator(".dub-result").count() == 1, "hapus butuh konfirmasi"
         pg.click(".dub-panel button:has-text('Ya, hapus dubbing')")
-        pg.wait_for_function("!document.querySelector('.dub-result')", timeout=10000)
+        pg.wait_for_function("() => !document.querySelector('.dub-result')", timeout=10000)
         assert pg.locator(".dub-panel [data-audio='dubbed']").is_disabled()
         assert pg.request.get(BASE + f"/api/media/{vid}/dubbing?lang=id").status == 404
         print("OK 16 dubbing bertahan setelah reload, ada di Antrean, terhapus")
@@ -416,15 +527,120 @@ cp '{mp4}' "$out"
         assert "Dubbing" in pg.locator(".rows-jobs").inner_text(), "saringan riwayat harus menemukan job dub"
         assert "Halaman riwayat dari server" in pg.locator("main").inner_text(), "halaman query tidak boleh mengaku langsung"
         print("OK 17 halaman Provider, riwayat percobaan, saringan Antrean")
-        assert not errors, errors
+        check_clean(rec)
         b.close()
     stop(srv); stop(eng)
+
+    # ===== FASE E: HLS, relay, dan CSP (bahan lokal; sumber tanpa CORS kecuali /cors/) =====
+    files = serve_files()
+    srv = start_server("e", GENVORA_ALLOW_PRIVATE_URLS="1", GENVORA_RELAY_ENABLED="1")
+    with sync_playwright() as p:
+        b = launch(p); pg = b.new_page()
+        rec = watch(pg, "E")
+        # 18. HLS tanpa CORS diputar lewat relay (pilihan otomatis UI) dan benar-benar maju
+        pg.goto(BASE + "/stream"); pg.fill("#url", f"http://127.0.0.1:{FILE_PORT}/hls/stream.m3u8"); pg.click("text=Periksa & putar")
+        pg.wait_for_selector("text=Diputar lewat relay server", timeout=15000)
+        at = video_advances(pg)
+        print(f"OK 18 HLS tanpa CORS lewat relay maju ({at:.2f} dtk)")
+
+        # 19. MP4 lintas-origin langsung, lalu dipindah ke relay dari UI
+        pg.goto(BASE + "/stream"); pg.fill("#url", f"http://127.0.0.1:{FILE_PORT}/panjang.mp4"); pg.click("text=Periksa & putar")
+        video_advances(pg)
+        pg.click("button:has-text('Putar lewat relay server')")
+        pg.wait_for_selector("text=Diputar lewat relay server", timeout=15000)
+        video_advances(pg)
+        print("OK 19 MP4 lintas-origin langsung lalu lewat relay")
+        check_clean(rec)
+        b.close()
+    stop(srv)
+
+    # Relay mati: HLS langsung dari sumber ber-CORS (hls.js atau native, tergantung browser)
+    srv = start_server("e2", GENVORA_ALLOW_PRIVATE_URLS="1")
+    with sync_playwright() as p:
+        b = launch(p); pg = b.new_page()
+        rec = watch(pg, "E2")
+        pg.goto(BASE + "/stream"); pg.fill("#url", f"http://127.0.0.1:{FILE_PORT}/cors/hls/stream.m3u8"); pg.click("text=Periksa & putar")
+        at = video_advances(pg)
+        assert pg.locator("text=Diputar lewat relay server").count() == 0
+        native = pg.evaluate("!!document.createElement('video').canPlayType('application/vnd.apple.mpegurl')")
+        print(f"OK 20 HLS langsung ber-CORS maju ({at:.2f} dtk, {'native' if native else 'hls.js'}), tanpa pelanggaran CSP")
+        check_clean(rec)
+        b.close()
+    stop(srv); files.shutdown()
+
+    # ===== FASE F: gagal/retry, batal, Pustaka/navigasi, viewport sempit =====
+    eng = start_engine("f")
+    srv = start_server("f")
+    with sync_playwright() as p:
+        b = launch(p); pg = b.new_page()
+        rec = watch(pg, "F")
+        pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
+        pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
+        vid = pg.url.rstrip("/").split("/")[-1]
+        # Mesin mati setelah halaman menyatakan siap: job harus gagal jelas, bukan menggantung.
+        expect(pg.locator("button:has-text('Buat transkrip')")).to_be_enabled(timeout=10000)
+        stop(eng)
+        pg.click("button:has-text('Buat transkrip')")
+        pg.goto(BASE + "/queue")
+        pg.wait_for_selector(".chip[data-status='failed']", timeout=60000)
+        err = pg.locator(".job-error").first.inner_text()
+        assert err and "Segmen uji" not in err, f"error job harus terlihat tanpa teks segmen: {err!r}"
+        eng = start_engine("f")
+        pg.locator("li:has(.chip[data-status='failed']) button:has-text('Ulangi')").first.click()
+        pg.wait_for_selector(".chip[data-status='succeeded']", timeout=60000)
+        pg.goto(BASE + f"/watch/{vid}"); pg.wait_for_selector(".tp-list li", timeout=30000)
+        assert cues_loaded(pg) == 5
+        print("OK 21 job gagal terlihat di Antrean, retry setelah mesin hidup berhasil")
+        stop(eng)
+
+        # 22. pembatalan deterministik: mesin fake lambat, batalkan saat berjalan
+        eng = start_engine("f", delay=2.0)
+        kedua = tmp / "kedua.mp4"; shutil.copy(panjang, kedua)
+        pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(kedua))
+        pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
+        vid2 = pg.url.rstrip("/").split("/")[-1]
+        pg.click("button:has-text('Buat transkrip')")
+        pg.goto(BASE + "/queue")
+        pg.wait_for_selector(".chip[data-status='running']", timeout=30000)
+        pg.locator("li:has(.chip[data-status='running']) button:has-text('Batalkan')").first.click()
+        pg.wait_for_selector(".chip[data-status='cancelled']", timeout=30000)
+        assert pg.request.get(BASE + f"/api/media/{vid2}").json().get("transcript") is None
+        print("OK 22 job berjalan dibatalkan dari Antrean, tanpa transkrip setengah")
+        stop(eng)
+
+        # 23. hapus media dua langkah, rute tak dikenal, semua halaman utama
+        pg.goto(BASE + "/library"); pg.wait_for_selector(".rows-lib li")
+        sebelum = pg.locator(".rows-lib li").count()
+        row = pg.locator(".rows-lib li").first
+        row.locator("button:has-text('Hapus')").click()
+        assert pg.locator(".rows-lib li").count() == sebelum, "hapus butuh konfirmasi"
+        pg.locator("button:has-text('Ya, hapus')").click()
+        expect(pg.locator(".rows-lib li")).to_have_count(sebelum - 1)
+        pg.goto(BASE + "/halaman-yang-tidak-ada")
+        pg.wait_for_selector("text=Halaman tidak ditemukan")
+        for path in ("/", "/stream", "/upload", "/library", "/subtitles", "/queue", "/providers", "/settings"):
+            pg.goto(BASE + path); pg.wait_for_selector(".rail"); pg.wait_for_selector("main h1")
+        print("OK 23 hapus media dua langkah, 404, semua halaman utama terbuka")
+
+        # 24. viewport sempit: navigasi dan pemutar tetap bisa dipakai tanpa overflow mendatar
+        pg.set_viewport_size({"width": 390, "height": 844})
+        pg.goto(BASE + "/library"); pg.wait_for_selector(".rows-lib li")
+        pg.locator(".rows-lib li a").first.click(); video_plays(pg)
+        overflow = pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow <= 1, f"overflow mendatar {overflow}px pada lebar 390"
+        expect(pg.locator(".rail a[href='/library']")).to_be_visible()
+        expect(pg.locator("video")).to_be_visible()
+        print("OK 24 viewport 390px: navigasi dan pemutar terlihat, tanpa overflow mendatar")
+        check_clean(rec)
+        b.close()
+    stop(srv)
 
     # ===== FASE B: autentikasi =====
     eng = start_engine("b")
     srv = start_server("b", GENVORA_PASSWORD="kata-sandi-kuat")
     with sync_playwright() as p:
         b = launch(p); pg = b.new_page()
+        rec = watch(pg, "B")
         pg.goto(BASE + "/"); pg.wait_for_selector("input[type=password]")
         assert pg.locator(".rail").count() == 0, "aplikasi tidak boleh tampil sebelum login"
         pg.fill("#pw", "salah-salah"); pg.click("button:has-text('Masuk')")
@@ -438,14 +654,24 @@ cp '{mp4}' "$out"
         pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
         pg.click("button:has-text('Buat transkrip')"); pg.wait_for_selector(".tp-list li", timeout=30000)
         assert cues_loaded(pg) == 5
-        pg.goto(BASE + "/"); pg.wait_for_selector(".rail")
+        print("OK 9  login, sesi bertahan, transkripsi terautentikasi")
+        # 25. kata sandi diganti (restart backend): cookie lama harus ditolak, login baru bisa
+        stop(srv)
+        srv = start_server("b", GENVORA_PASSWORD="kata-sandi-baru")
+        status = pg.evaluate("fetch('/api/media').then(r=>r.status)"); assert status == 401, status
+        pg.goto(BASE + "/"); pg.wait_for_selector("input[type=password]")
+        assert pg.locator(".rail").count() == 0, "sesi lama tidak boleh membuka aplikasi"
+        pg.fill("#pw", "kata-sandi-baru"); pg.click("button:has-text('Masuk')")
+        pg.wait_for_selector(".rail")
         pg.click("text=Keluar"); pg.wait_for_selector("input[type=password]")
         status = pg.evaluate("fetch('/api/media').then(r=>r.status)"); assert status == 401
-        print("OK 9  login, sesi bertahan, transkripsi terautentikasi, logout")
+        print("OK 25 sesi lama dicabut saat kata sandi berubah, login baru, logout")
+        check_clean(rec, allow=("401|/api/", "ERR_INCOMPLETE_CHUNKED_ENCODING|/api/events"))  # kata sandi salah, sesi dicabut, SSE terputus saat backend dihentikan
         b.close()
     stop(srv); stop(eng)
     print("E2E OK")
 except BaseException:
+    save_artifacts()
     for pr in list(procs):
         terminate(pr)
     dump_logs()

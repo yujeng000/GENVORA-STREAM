@@ -17,6 +17,19 @@ describe('jobs', () => {
     expect(list.find((j) => j.id === 'a')?.status).toBe('queued'); // input tidak diubah
   });
 
+  it('upsert mengabaikan snapshot basi yang tiba sesudah SSE (cancel vs terminal)', () => {
+    const cancelled = [job({ id: 'a', status: 'cancelled', attempts: 1 })];
+    // Respons cancel yang masih "running" pada attempt yang sama tidak boleh menimpa.
+    expect(upsertJob(cancelled, job({ id: 'a', status: 'running', attempts: 1, progress: 0.1 }))[0].status).toBe('cancelled');
+    // Retry sah: terminal -> queued (attempts sama), lalu running dengan attempts naik.
+    const queued = upsertJob(cancelled, job({ id: 'a', status: 'queued', attempts: 1 }));
+    expect(queued[0].status).toBe('queued');
+    expect(upsertJob(queued, job({ id: 'a', status: 'running', attempts: 2 }))[0].status).toBe('running');
+    // Respons pembuatan job (queued, attempts 0) sesudah SSE running juga basi.
+    const running = [job({ id: 'a', status: 'running', attempts: 1, progress: 0.5 })];
+    expect(upsertJob(running, job({ id: 'a', status: 'queued', attempts: 0 }))[0].status).toBe('running');
+  });
+
   it('latestJobFor memilih job terbaru untuk media', () => {
     const jobs = [job({ id: 'old', created_at: 1, status: 'failed' }), job({ id: 'new', created_at: 5 }), job({ id: 'x', media_id: 'm2', created_at: 9 })];
     expect(latestJobFor(jobs, 'm1')?.id).toBe('new');
