@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeCount, hostOf, importUrlOf, jobPageQuery, KIND_LABEL, latestJobFor, needsRefresh, needsTranscriptRefresh, pageInfo, progressLabel, sortJobsForQueue, upsertJob } from './jobs';
+import { activeCount, hostOf, importUrlOf, jobPageQuery, KIND_LABEL, latestJobFor, mergeJobList, needsRefresh, needsTranscriptRefresh, pageInfo, progressLabel, sortJobsForQueue, upsertJob } from './jobs';
 import type { Job, MediaRecord } from '../types';
 
 const job = (o: Partial<Job>): Job => ({
@@ -28,6 +28,15 @@ describe('jobs', () => {
     // Respons pembuatan job (queued, attempts 0) sesudah SSE running juga basi.
     const running = [job({ id: 'a', status: 'running', attempts: 1, progress: 0.5 })];
     expect(upsertJob(running, job({ id: 'a', status: 'queued', attempts: 0 }))[0].status).toBe('running');
+  });
+
+  it('mergeJobList tidak menimpa event SSE yang tiba selama daftar dimuat', () => {
+    const fetched = [job({ id: 'a', status: 'running', attempts: 1 }), job({ id: 'b', created_at: 2, status: 'succeeded' })];
+    const current = [job({ id: 'a', status: 'failed', attempts: 1, error: 'mesin mati' }), job({ id: 'c', created_at: 3, status: 'queued' }), job({ id: 'b', created_at: 2, status: 'running' })];
+    const merged = mergeJobList(fetched, current, new Set(['a', 'c']));
+    expect(merged.find((j) => j.id === 'a')?.status).toBe('failed'); // SSE terminal menang atas snapshot basi
+    expect(merged.find((j) => j.id === 'c')?.status).toBe('queued'); // job baru selama muat tidak hilang
+    expect(merged.find((j) => j.id === 'b')?.status).toBe('succeeded'); // yang tidak tersentuh mengikuti server
   });
 
   it('latestJobFor memilih job terbaru untuk media', () => {

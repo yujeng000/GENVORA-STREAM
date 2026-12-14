@@ -1,5 +1,5 @@
-import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { activeCount, latestJobFor, upsertJob } from '../lib/jobs';
+import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { activeCount, latestJobFor, mergeJobList, upsertJob } from '../lib/jobs';
 import { api } from '../services/api';
 import type { Job, JobKind } from '../types';
 
@@ -25,10 +25,25 @@ const JobsContext = createContext<Ctx | null>(null);
 export function JobsProvider({ children }: { children: ReactNode }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [live, setLive] = useState(false);
+  // Urutan job yang tersentuh SSE/aksi, agar snapshot daftar yang basi tidak
+  // menimpa event yang tiba selama permintaan berjalan (lihat mergeJobList).
+  const touched = useRef(new Map<string, number>());
+  const touchSeq = useRef(0);
+  const touch = useCallback((id: string) => touched.current.set(id, ++touchSeq.current), []);
 
   useEffect(() => {
     let closed = false;
-    const load = () => api.listJobs().then((j) => !closed && setJobs(j)).catch(() => undefined);
+    const load = () => {
+      const start = touchSeq.current;
+      return api
+        .listJobs()
+        .then((j) => {
+          if (closed) return;
+          const liveIds = new Set([...touched.current].filter(([, n]) => n > start).map(([id]) => id));
+          setJobs((cur) => mergeJobList(j, cur, liveIds));
+        })
+        .catch(() => undefined);
+    };
     load();
     const es = new EventSource('/api/events');
     es.onopen = () => {
@@ -38,7 +53,9 @@ export function JobsProvider({ children }: { children: ReactNode }) {
     es.onerror = () => setLive(false); // EventSource menyambung ulang sendiri
     es.addEventListener('job', (e) => {
       try {
-        setJobs((cur) => upsertJob(cur, JSON.parse((e as MessageEvent).data) as Job));
+        const job = JSON.parse((e as MessageEvent).data) as Job;
+        touch(job.id);
+        setJobs((cur) => upsertJob(cur, job));
       } catch {
         /* abaikan event rusak */
       }
@@ -51,9 +68,15 @@ export function JobsProvider({ children }: { children: ReactNode }) {
       closed = true;
       es.close();
     };
-  }, []);
+  }, [touch]);
 
-  const apply = useCallback((j: Job) => setJobs((cur) => upsertJob(cur, j)), []);
+  const apply = useCallback(
+    (j: Job) => {
+      touch(j.id);
+      setJobs((cur) => upsertJob(cur, j));
+    },
+    [touch],
+  );
   const prepare = useCallback((id: string) => api.prepareMedia(id).then(apply), [apply]);
   const transcribe = useCallback((id: string, language: string | null) => api.transcribe(id, language).then(apply), [apply]);
   const importUrl = useCallback(

@@ -19,6 +19,22 @@ export function upsertJob(jobs: Job[], job: Job): Job[] {
   return next.slice().sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1));
 }
 
+/**
+ * Gabung snapshot daftar job dari HTTP dengan keadaan langsung saat respons
+ * tiba. Snapshot dapat diambil server sebelum event SSE terminal tetapi
+ * tiba sesudahnya; mengganti seluruh daftar akan menghidupkan lagi job yang
+ * sudah gagal/selesai dan tidak ada event berikutnya yang memperbaikinya
+ * (ditemukan E2E v0.9 langkah 21). Job yang tersentuh SSE/respons aksi
+ * selama permintaan berjalan (`liveIds`) mempertahankan versi langsungnya,
+ * termasuk yang belum ada di snapshot; sisanya mengikuti server.
+ */
+export function mergeJobList(fetched: Job[], current: Job[], liveIds: ReadonlySet<string>): Job[] {
+  const live = new Map(current.filter((j) => liveIds.has(j.id)).map((j) => [j.id, j]));
+  const merged = fetched.map((j) => live.get(j.id) ?? j);
+  for (const j of live.values()) if (!fetched.some((f) => f.id === j.id)) merged.push(j);
+  return merged.sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1));
+}
+
 /** Bahasa tujuan di `params` job (terjemahan/dubbing), bila ada dan berupa teks. */
 export function jobTarget(job: Job): string | null {
   const t = job.params?.target;

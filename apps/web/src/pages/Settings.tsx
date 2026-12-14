@@ -16,7 +16,9 @@ export function Settings() {
 
       <TrackLanes />
 
-      <section className="block form-grid" aria-busy={!loaded}>
+      {/* Kelompok hanya dari konfigurasi UI yang benar-benar ada; tidak ada form env atau kunci API. */}
+      <section className="block form-grid" aria-label="Pemrosesan" aria-busy={!loaded}>
+        <h2>Pemrosesan</h2>
         <div className="field">
           <div>
             <strong>Terjemahan</strong>
@@ -32,7 +34,10 @@ export function Settings() {
           </div>
           <Switch label="Dubbing AI" disabled={transOff} checked={options.dubbing_enabled && !transOff} onChange={(v) => update({ dubbing_enabled: v })} />
         </div>
+      </section>
 
+      <section className="block form-grid" aria-label="Bahasa dan subtitle" aria-busy={!loaded}>
+        <h2>Bahasa dan subtitle</h2>
         <div className="field">
           <label htmlFor="src-lang">
             <strong>Bahasa sumber</strong>

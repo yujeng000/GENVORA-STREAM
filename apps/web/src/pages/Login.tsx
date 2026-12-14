@@ -1,4 +1,5 @@
 import { FormEvent, useState } from 'react';
+import { BotanicalBackdrop, Orb } from '../components/Orb';
 import { useAuth } from '../hooks/useAuth';
 
 export function Login() {
@@ -23,10 +24,13 @@ export function Login() {
 
   return (
     <main className="login">
+      <BotanicalBackdrop />
       <form onSubmit={submit}>
+        <Orb variant="small" />
         <h1>
-          GenVora<span>Stream</span>
+          GenVora-<em>Stream</em>
         </h1>
+        <p className="brand-tagline">AI Video • Translate • Dubbing</p>
         <p className="muted">Masukkan kata sandi untuk melanjutkan.</p>
         <label htmlFor="pw">Kata sandi</label>
         <input id="pw" type="password" autoComplete="current-password" autoFocus required value={password} onChange={(e) => setPassword(e.target.value)} />

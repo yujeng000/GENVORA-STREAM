@@ -5,7 +5,7 @@
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
 **Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Inventaris audit komponen pihak ketiga ada di [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — bukan SBOM lengkap dan bukan klaim aman-komersial; pemeriksaan sebelum rilis tetap perlu.
-**Versi saat ini:** v0.8 (E2E browser penuh) di atas v0.7 `c4411ff`: alur pengguna utama terbukti di Chromium nyata (termasuk HLS/relay dan CSP, gagal/retry/batal, pencabutan sesi), satu perbaikan snapshot status job yang ditemukan E2E, dan dokumentasi cara menjalankan ulang — tanpa fitur besar, migrasi, atau model baru, di samping seluruh pipeline v0.7. Batas penting: **tidak ada engine/suara TTS nyata yang dibundel atau teruji** (`mock` hanya nada sinus tiruan), bahan E2E lokal deterministik (bukan situs/model nyata), yt-dlp tetap mengikuti redirect sendiri, dan ini bukan rilis publik. Lihat [Status v0.8](#status-v08), `V0.8-RELEASE-NOTES.md`, `docs/E2E.md`.
+**Versi saat ini:** tahap v0.9 (redesign UI/UX) di atas v0.8 `482540f`: web UI gelap botanical/emerald glassmorphism dengan orb dari status job SSE nyata, pencarian header nyata, dan dashboard dari data backend nyata — tanpa perubahan backend, API, skema, migrasi, dependensi, fitur besar, atau model baru, di samping seluruh pipeline dan E2E v0.8. Karena backend tidak disentuh, versi paket dan yang tampil di UI tetap **v0.8.0** sampai tahap penutupan menaikkan nomor versi. Batas penting: **tidak ada engine/suara TTS nyata yang dibundel atau teruji** (`mock` hanya nada sinus tiruan), bahan E2E lokal deterministik (bukan situs/model nyata), yt-dlp tetap mengikuti redirect sendiri, dan ini bukan rilis publik. Lihat [Status v0.9](#status-v09), `V0.9-RELEASE-NOTES.md`, `docs/E2E.md`.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -459,6 +459,25 @@ Belum diinstruksikan. Kandidat yang tersisa: suara nyata, SBOM, dan keputusan ri
 - Ekspor video dubbing: setelah pipeline audio stabil.
 
 ---
+
+## Status v0.9
+
+Redesign UI/UX frontend di atas `482540f`, tanpa migrasi dan tanpa perubahan
+backend/API/dependensi: sidebar orb dan menu nyata, pencarian header di luar
+`<main>`, hero orb dari job SSE nyata, Status Sistem/import tus/Fitur Utama/
+TrackLanes/Aktivitas Terbaru/Proses Aktif dari data nyata, semua halaman
+konsisten, responsif dan reduced-motion, plus perbaikan race snapshot daftar
+job yang ditemukan E2E. Elemen tanpa dukungan backend (metrik CPU/RAM/storage,
+thumbnail, notifikasi, avatar, Pro, YouTube/TikTok khusus, AVI, pause job,
+biaya/ETA, form rahasia, klaim suara natural) sengaja tidak ditampilkan.
+Konfigurasi v0.8 tidak perlu diubah dan UI tetap menampilkan v0.8.0 sampai
+tahap penutupan. Rincian: `V0.9-RELEASE-NOTES.md`, `docs/V0.9-CHANGES.md`;
+hasil pengujian final hanya di `docs/V0.9-TEST-REPORT.md`.
+
+**Batas jujur:** bahan lokal deterministik (fake/mock/yt-dlp palsu), satu Chrome
+desktop; situs/model nyata, suara natural, Firefox/Safari/hls.js/perangkat
+nyata, SBOM/CVE, MSRV Rust 1.75, dan rilis publik tidak diklaim. Downgrade kode
+ke v0.8 kompatibel data, cadangan `storage/` tetap dianjurkan.
 
 ## Status v0.8
 

@@ -4,6 +4,7 @@ import React, { ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
+import { BotanicalBackdrop, Orb } from './components/Orb';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { JobsProvider } from './hooks/useJobs';
 import { OptionsProvider } from './hooks/useOptions';
@@ -13,10 +14,19 @@ import './styles/global.css';
 /** Menahan seluruh aplikasi sampai status autentikasi jelas; provider data hanya aktif setelah masuk. */
 function Gate({ children }: { children: ReactNode }) {
   const { status, retry } = useAuth();
-  if (status === 'loading') return <p className="splash muted">Memuat…</p>;
+  if (status === 'loading')
+    return (
+      <div className="splash">
+        <BotanicalBackdrop />
+        <Orb variant="small" />
+        <p className="muted">Memuat…</p>
+      </div>
+    );
   if (status === 'offline')
     return (
       <div className="splash">
+        <BotanicalBackdrop />
+        <Orb variant="small" live={false} />
         <p className="alert" role="alert">
           Backend tidak dapat dihubungi. Pastikan <code>genvora-core</code> sedang berjalan.
         </p>
