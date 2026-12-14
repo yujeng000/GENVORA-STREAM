@@ -18,7 +18,7 @@ const ttsNode = (priority: number, provider: TtsProviderInfo, available = true, 
 });
 
 const data = (o: Partial<ProvidersResponse> = {}): ProvidersResponse => ({
-  version: '0.6.0',
+  version: '0.7.0',
   job_concurrency: 2,
   provider_retry_backoff_ms: 1000,
   jobs: { queued: 3, running: 1, succeeded: 9, failed: 2, cancelled: 0 },
@@ -41,7 +41,7 @@ const base = { data: data(), history: [] as ProviderAttempt[], capability: '' as
 describe('halaman Provider', () => {
   it('ringkasan sistem, hitungan job, dan biaya yang tidak dikarang', () => {
     render(<ProvidersView {...base} />);
-    expect(screen.getByText('0.6.0')).toBeTruthy();
+    expect(screen.getByText('0.7.0')).toBeTruthy();
     expect(screen.getByText('1000 ms, digandakan tiap retry')).toBeTruthy();
     expect(screen.getByText('Berjalan: 1')).toBeTruthy();
     expect(screen.getByText('Menunggu antrean: 3')).toBeTruthy();

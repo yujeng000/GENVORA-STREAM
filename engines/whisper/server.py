@@ -5,7 +5,10 @@
   POST /transcribe  -> NDJSON: {"type":"progress","value":0..1} ... lalu {"type":"result","data":{...}}
                        atau {"type":"error","message":...}. Menutup koneksi = membatalkan.
 
-Keamanan: hanya bind ke loopback; audio_path wajib berada di dalam --audio-root (setelah resolve symlink).
+Keamanan: hanya bind ke loopback, header Host (bila ada) wajib loopback, POST wajib JSON,
+koneksi/antrean job dibatasi, soket ber-timeout; audio_path wajib berada di dalam
+--audio-root (setelah resolve symlink). audio_root di /health memang dibutuhkan backend
+untuk memastikan mesin dan backend memakai folder audio yang sama.
 """
 import argparse
 import ipaddress
@@ -17,12 +20,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MAX_BODY = 64 * 1024
+# Batas sumber daya (v0.7): backend maksimal 8 job serentak (GENVORA_JOB_CONCURRENCY),
+# jadi 16 slot job (1 berjalan + antre) dan 32 koneksi tidak mengganggu pemakaian wajar,
+# tetapi antrean/thread tidak bisa tumbuh tanpa batas. Health tidak memakai slot job.
+MAX_CONNECTIONS = 32
+MAX_JOBS = 16
+SOCKET_TIMEOUT = 30  # detik per operasi baca/tulis soket (bukan batas lama transkripsi)
 LANG_RE = re.compile(r"^[a-z]{2,3}(-[a-z0-9]{2,8})?$")
 _GPU_LOCK = threading.Lock()  # satu transkripsi pada satu waktu
 
 
 def is_loopback(host: str) -> bool:
-    if host == "localhost":
+    if host.lower() in ("localhost", "localhost."):
         return True
     try:
         return ipaddress.ip_address(host).is_loopback
@@ -30,9 +39,76 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+def host_allowed(value) -> bool:
+    """Header Host, bila ada, wajib loopback/localhost (menolak DNS rebinding).
+
+    Absen diizinkan: klien HTTP/1.0 lama dan test tidak selalu mengirimnya, dan
+    browser (sumber rebinding) selalu mengirim Host. Port, bila ada, wajib angka sah.
+    """
+    if value is None:
+        return True
+    v = value.strip()
+    if not v or any(c in v for c in " \t/@\\,"):
+        return False
+    port = None
+    if v.startswith("["):
+        m = re.fullmatch(r"\[([^\]]+)\](?::(\d{1,5}))?", v)
+        if not m:
+            return False
+        host, port = m.groups()
+    elif v.count(":") == 1:
+        host, port = v.rsplit(":", 1)
+        if not port.isdigit():
+            return False
+    else:
+        host = v  # tanpa port, atau IPv6 polos (mis. ::1)
+    if port is not None and not 0 <= int(port) <= 65535:
+        return False
+    return is_loopback(host)
+
+
+def is_json_content_type(value) -> bool:
+    return (value or "").split(";", 1)[0].strip().lower() == "application/json"
+
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer dengan jumlah koneksi serentak dibatasi (503 bila penuh),
+    agar banjir koneksi lokal tidak menumbuhkan thread tanpa batas."""
+
+    daemon_threads = True
+    request_queue_size = 32
+
+    def __init__(self, *args, **kwargs):
+        self._connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._connections.acquire(blocking=False):
+            body = b'{"error": "terlalu banyak koneksi"}'
+            try:
+                request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                                b"Content-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._connections.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connections.release()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"  # akhir respons ditandai penutupan koneksi (mudah dibaca klien Rust)
     server_version = "GenVoraEngine/0.3"
+    timeout = SOCKET_TIMEOUT
 
     def log_message(self, fmt, *args):
         sys.stderr.write("[engine] " + (fmt % args) + "\n")
@@ -58,8 +134,14 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return False
 
+    def _host_ok(self) -> bool:
+        values = self.headers.get_all("Host", [])
+        return len(values) <= 1 and host_allowed(values[0] if values else None)
+
     # ---- rute ----
     def do_GET(self):
+        if not self._host_ok():
+            return self._error(403, "Host tidak diizinkan")
         if self.path != "/health":
             return self._error(404, "tidak ditemukan")
         t = self.server.transcriber
@@ -69,8 +151,12 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def do_POST(self):
+        if not self._host_ok():
+            return self._error(403, "Host tidak diizinkan")
         if self.path != "/transcribe":
             return self._error(404, "tidak ditemukan")
+        if not is_json_content_type(self.headers.get("Content-Type")):
+            return self._error(415, "Content-Type harus application/json")
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
@@ -98,8 +184,13 @@ class Handler(BaseHTTPRequestHandler):
         if not path.is_file():
             return self._error(400, "audio_path bukan file")
 
-        with _GPU_LOCK:
-            self._run(path, language)
+        if not self.server.job_slots.acquire(blocking=False):
+            return self._error(503, "mesin sibuk: antrean transkripsi penuh")
+        try:
+            with _GPU_LOCK:
+                self._run(path, language)
+        finally:
+            self.server.job_slots.release()
 
     def _run(self, path: Path, language):
         t = self.server.transcriber
@@ -132,8 +223,8 @@ def make_server(transcriber, audio_root, host="127.0.0.1", port=8765) -> Threadi
         raise ValueError("mesin hanya boleh bind ke loopback (127.0.0.1 / ::1 / localhost)")
     root = Path(audio_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    srv = ThreadingHTTPServer((host, port), Handler)
-    srv.daemon_threads = True
+    srv = BoundedThreadingHTTPServer((host, port), Handler)
+    srv.job_slots = threading.BoundedSemaphore(MAX_JOBS)
     srv.transcriber = transcriber
     srv.audio_root = root
     return srv

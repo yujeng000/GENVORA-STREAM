@@ -4,7 +4,7 @@
 //! (progressive MP4/WebM dengan audio+video, atau HLS). Tidak mengunduh dan tidak melewati
 //! DRM, login, atau pembatasan akses. Peringatan: yt-dlp melakukan request sendiri dan mengikuti
 //! redirect, jadi hanya URL awal yang divalidasi anti-SSRF; karena itu fitur ini opt-in.
-use crate::url_guard::SourceKind;
+use crate::url_guard::{self, SourceKind};
 use serde::Serialize;
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
@@ -108,8 +108,24 @@ pub async fn fetch_info(bin: &str, url: &str) -> Result<Value, String> {
     serde_json::from_slice(&buf).map_err(|_| "Output yt-dlp tidak valid".to_string())
 }
 
+/// URL stream dari yt-dlp adalah data luar: divalidasi ulang seperti URL pengguna
+/// (skema, kredensial, alamat privat/terbungkus) sebelum diberikan ke browser/relay,
+/// karena URL awal yang publik dapat menunjuk ke stream internal. Fragmen dibuang.
+/// Sisa risiko yang tidak berubah: request yt-dlp sendiri (redirect di dalamnya).
+pub async fn revalidate_stream_url(mut r: Resolved, allow_private: bool) -> Result<Resolved, String> {
+    let raw = r.stream_url.split('#').next().unwrap_or_default().to_string();
+    r.stream_url = url_guard::check_resolved(&raw, allow_private).await.map_err(|e| e.message().to_string())?.normalized;
+    Ok(r)
+}
+
+pub async fn resolve_ytdlp_checked(bin: &str, url: &str, allow_private: bool) -> Result<Resolved, String> {
+    revalidate_stream_url(pick_format(&fetch_info(bin, url).await?)?, allow_private).await
+}
+
+/// Jalur lama tanpa konfigurasi: ketat (privat ditolak). Pemanggil yang punya
+/// konfigurasi sebaiknya memakai [`resolve_ytdlp_checked`] agar flag dev dihormati.
 pub async fn resolve_ytdlp(bin: &str, url: &str) -> Result<Resolved, String> {
-    pick_format(&fetch_info(bin, url).await?)
+    resolve_ytdlp_checked(bin, url, false).await
 }
 
 #[cfg(test)]
@@ -171,5 +187,16 @@ mod tests {
         assert_eq!(r.referer.as_deref(), Some("https://site.example/watch"));
         assert_eq!(r.user_agent.as_deref(), Some("UA/1"));
         assert!(!serde_json::to_string(&r).unwrap().contains("a=b"));
+    }
+
+    #[tokio::test]
+    async fn resolved_stream_url_is_revalidated() {
+        let r = |u: &str| Resolved { title: None, duration_secs: None, stream_url: u.into(), kind: SourceKind::Direct, note: None, referer: None, user_agent: None };
+        for bad in ["http://127.0.0.1:8080/v.mp4", "http://169.254.169.254/latest", "http://[64:ff9b::7f00:1]/v.mp4", "file:///etc/passwd", "https://user:pass@93.184.216.34/v.mp4"] {
+            assert!(revalidate_stream_url(r(bad), false).await.is_err(), "harus ditolak: {bad}");
+        }
+        let ok = revalidate_stream_url(r("https://93.184.216.34/v.mp4?sig=abc#frag"), false).await.unwrap();
+        assert_eq!(ok.stream_url, "https://93.184.216.34/v.mp4?sig=abc", "query bertanda tangan utuh, fragmen dibuang");
+        assert!(revalidate_stream_url(r("http://127.0.0.1:8080/v.mp4"), true).await.is_ok(), "flag dev eksplisit dihormati");
     }
 }

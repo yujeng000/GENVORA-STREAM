@@ -48,6 +48,8 @@ fn blocked_v4(ip: Ipv4Addr) -> bool {
         || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT
         || (o[0] == 192 && o[1] == 0 && o[2] == 0)
         || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        // dokumentasi (TEST-NET-1/2/3) dan relay 6to4 lama: bukan tujuan publik nyata
+        || matches!(&o[..3], [192, 0, 2] | [198, 51, 100] | [203, 0, 113] | [192, 88, 99])
         || o[0] >= 240
 }
 
@@ -61,7 +63,21 @@ fn blocked_v6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast()
         || (s[0] & 0xfe00) == 0xfc00 // unique local
         || (s[0] & 0xffc0) == 0xfe80 // link local
+        || (s[0] & 0xffc0) == 0xfec0 // site-local lama (fec0::/10)
         || (s[0] == 0x2001 && s[1] == 0x0db8) // dokumentasi
+        // Alamat khusus yang dapat membungkus/menerjemahkan tujuan IPv4 lain atau
+        // memang bukan unicast publik; memeriksanya sebagai IPv6 biasa akan melewatkan
+        // alamat privat yang dibungkus di dalamnya.
+        || s[..6] == [0; 6] // IPv4-compatible ::a.b.c.d (termasuk :: dan ::1)
+        || (s[..4] == [0; 4] && s[4] == 0xffff && s[5] == 0) // IPv4-translated ::ffff:0:a.b.c.d
+        || (s[0] == 0x0064 && s[1] == 0xff9b && (s[2..6] == [0; 4] || s[2] == 1)) // NAT64 64:ff9b::/96 dan 64:ff9b:1::/48
+        || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0) // discard-only 100::/64
+        || (s[0] == 0x2001 && s[1] == 0) // Teredo 2001::/32
+        || (s[0] == 0x2001 && s[1] == 2 && s[2] == 0) // benchmarking 2001:2::/48
+        || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0010) // ORCHID lama 2001:10::/28
+        || (s[0] == 0x2001 && (s[1] & 0xfff0) == 0x0020) // ORCHIDv2 2001:20::/28
+        || s[0] == 0x2002 // 6to4 2002::/16
+        || s[0] == 0x5f00 // SRv6 SID 5f00::/16
 }
 
 pub fn is_blocked_ip(ip: IpAddr) -> bool {
@@ -82,8 +98,18 @@ fn kind_from_path(path: &str) -> SourceKind {
 
 /// `allow_private` hanya untuk pengembangan/test (GENVORA_ALLOW_PRIVATE_URLS).
 pub async fn check(input: &str, allow_private: bool) -> Result<Checked, UrlError> {
+    check_bounded(input, allow_private, 2048).await
+}
+
+/// Seperti [`check`], tetapi untuk URL stream hasil resolver (yt-dlp) yang query
+/// bertanda tangannya sah-sah saja lebih panjang dari URL yang diketik pengguna.
+pub async fn check_resolved(input: &str, allow_private: bool) -> Result<Checked, UrlError> {
+    check_bounded(input, allow_private, 8192).await
+}
+
+async fn check_bounded(input: &str, allow_private: bool, max_len: usize) -> Result<Checked, UrlError> {
     let input = input.trim();
-    if input.is_empty() || input.len() > 2048 {
+    if input.is_empty() || input.len() > max_len {
         return Err(UrlError::Invalid("URL kosong atau terlalu panjang".into()));
     }
     let uri: axum::http::Uri = input.parse().map_err(|_| UrlError::Invalid("Format URL tidak valid".into()))?;
@@ -172,5 +198,31 @@ mod tests {
         assert_eq!(c.kind, SourceKind::Direct);
         let c = check("http://93.184.216.34/watch", false).await.unwrap();
         assert_eq!(c.kind, SourceKind::Unknown);
+    }
+
+    #[test]
+    fn blocks_special_ranges_that_wrap_or_translate_ipv4() {
+        for ip in [
+            "192.0.2.1", "198.51.100.1", "203.0.113.1", "192.88.99.1", // dokumentasi + relay 6to4 lama
+            "64:ff9b::7f00:1", "64:ff9b:1::1", // NAT64 (yang pertama membungkus 127.0.0.1)
+            "100::1", "2001::1", "2001:2::1", "2001:db8::1", "2001:10::1", "2001:20::1",
+            "2002:7f00:1::1", "fec0::1", "feff::1", "::7f00:1", "::ffff:0:7f00:1", "5f00::1",
+        ] {
+            assert!(is_blocked_ip(ip.parse().unwrap()), "harus diblokir: {ip}");
+        }
+        // Tetangga publik nyata tidak ikut terblokir oleh rentang khusus di atas.
+        for ip in ["93.184.216.34", "192.0.3.1", "203.0.114.1", "2606:4700:4700::1111", "2001:4860:4860::8888"] {
+            assert!(!is_blocked_ip(ip.parse().unwrap()), "publik: {ip}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolved_urls_may_be_longer_but_stay_guarded() {
+        let long = format!("https://93.184.216.34/v.mp4?sig={}", "a".repeat(3000));
+        assert!(check(&long, false).await.is_err(), "URL ketikan pengguna tetap 2048");
+        assert!(check_resolved(&long, false).await.is_ok());
+        assert!(check_resolved("http://127.0.0.1/v.mp4", false).await.is_err());
+        assert!(check_resolved("http://127.0.0.1/v.mp4", true).await.is_ok());
+        assert!(check_resolved(&format!("https://93.184.216.34/{}", "a".repeat(9000)), false).await.is_err());
     }
 }

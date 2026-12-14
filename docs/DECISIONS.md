@@ -1,6 +1,6 @@
 # Keputusan Arsitektur (ADR ringkas)
 
-Status: **revisi 1, diperbarui saat v0.6** (Provider Manager di atas `32b7211`; lihat `V0.6-RELEASE-NOTES.md`). Boleh diubah, tetapi ubah di sini dan di README sekaligus.
+Status: **revisi 1, diperbarui saat v0.7** (stabilisasi di atas `f9acbb7`; lihat `V0.7-RELEASE-NOTES.md`). Boleh diubah, tetapi ubah di sini dan di README sekaligus.
 
 | # | Keputusan | Alasan | Ditinjau ulang |
 |---|---|---|---|
@@ -56,6 +56,11 @@ Status: **revisi 1, diperbarui saat v0.6** (Provider Manager di atas `32b7211`; 
 | 49 | Berkas hasil skema 2 dengan provenans per segmen; v1 terbaca/dilanjutkan; sidik jari dubbing v2 = isi+suara, bukan rantai/header | Hasil campuran harus jujur asal-usulnya; mengganti rantai tidak membuang cache yang masih berlaku | Downgrade skema/DB tidak didukung |
 | 50 | Riwayat percobaan di SQLite migrasi 0003, retensi 5000, tanpa teks/URL/key; health paralel cache ~5 detik dan tidak dicatat; biaya/kuota tidak dikarang | Pemantauan nyata tanpa membocorkan isi/rahasia | Prometheus/cache generik/TTL bila kebutuhan nyata |
 | 51 | Daftar job: aktif lebih dulu (running, queued terlama), lalu selesai terbaru, dengan filter/pagination/total; SSE tertinggal menerima `resync` | Job antre lama tidak hilang dari halaman pertama; event hilang tidak dapat direkonstruksi | Prioritas job/dedupe konten/riwayat tontonan ditunda |
+
+| 52 | v0.7: Host asing ditolak 403 (loopback/localhost, host bind tertentu, host origin CORS, `GENVORA_ALLOWED_HOSTS`); Origin permintaan `/api` yang mengubah keadaan harus se-host atau origin CORS persis; tanpa Host/Origin dibiarkan untuk klien non-browser. Header keamanan di semua respons, CSP khusus HTML, aset ber-hash `immutable` dan index `no-cache` | DNS rebinding dan CSRF lintas situs tidak cukup ditahan SameSite saja; bind tak tentu tidak boleh memberi izin diam-diam, nama publik harus dinyatakan operator | Token CSRF terpisah bila kelak ada autentikasi lintas situs yang disengaja |
+| 53 | Hash sesi diikat hash kata sandi saat ini, tanpa migrasi; percobaan login direservasi atomik; kata sandi maksimal 1024 byte, sesi maksimal 32 dan 30 hari | Mengganti kata sandi harus mencabut sesi lama; harga yang disadari adalah login ulang sekali saat memasang v0.7 dan sesi tidak dikenal lintas versi | Akun multi-pengguna bila ada kebutuhan nyata |
+| 54 | Batas sumber daya eksplisit di perbatasan: probe (48 jam/16384/64 stream/2 MB), playlist relay, koneksi+job worker Python, 32 sesi tus, penjaga disk impor, hening mengalir, `-protocol_whitelist file`; URL hasil yt-dlp divalidasi ulang, `source_url` tanpa query, detail error provider dibuang | Data luar dan berkas rekayasa tidak boleh menentukan pemakaian RAM/disk atau membocorkan teks segmen/token; batas dipilih jauh di atas pemakaian normal | Timeout keseluruhan impor dan penghapusan URL utuh dari `jobs.params` belum dikerjakan; yt-dlp tetap mengikuti redirect sendiri |
+| 55 | Inventaris lisensi (`THIRD_PARTY_NOTICES.md`) adalah catatan audit, bukan SBOM atau klaim aman-komersial; model dan biner eksternal tetap tidak dibundel | Metadata lokal tidak lengkap (Rust 170/215 eksternal, 61 entri npm tanpa field lisensi) dan beberapa lisensi bergantung artefak/revisi | SBOM lengkap dan pemeriksaan hukum sebelum rilis publik/komersial |
 
 Catatan penyesuaian v0.5 ke baseline `b537faa`: keputusan dubbing sebelumnya bernomor #39–#43 di
 ZIP v0.5-merged (baseline lama); di repo ini #39–#41 sudah dipakai mesin terjemahan lokal,

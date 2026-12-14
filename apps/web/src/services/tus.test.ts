@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backoffMs, chunkEnd, encodeMetadata, fingerprint } from './tus';
+import { backoffMs, chunkEnd, encodeMetadata, fingerprint, isTusUploadUrl } from './tus';
 
 describe('tus helpers', () => {
   it('metadata nama file di-encode base64 UTF-8', () => {
@@ -18,6 +18,27 @@ describe('tus helpers', () => {
   it('backoff bertambah dan dibatasi 8 detik', () => {
     expect([0, 1, 2, 3].map(backoffMs)).toEqual([500, 1000, 2000, 4000]);
     expect(backoffMs(10)).toBe(8000);
+  });
+
+  it('hanya /api/tus/<uuid> yang diterima sebagai URL upload/resume', () => {
+    expect(isTusUploadUrl('/api/tus/123e4567-e89b-42d3-a456-426614174000')).toBe(true);
+    expect(isTusUploadUrl('/api/tus/123E4567-E89B-42D3-A456-426614174000')).toBe(true);
+    for (const bad of [
+      null,
+      undefined,
+      '',
+      'https://evil.example/api/tus/123e4567-e89b-42d3-a456-426614174000',
+      '//evil.example/api/tus/123e4567-e89b-42d3-a456-426614174000',
+      '/api/tus/123e4567-e89b-42d3-a456-426614174000?x=1',
+      '/api/tus/123e4567-e89b-42d3-a456-426614174000/',
+      '/api/tus/../settings',
+      '/api/tus/bukan-uuid',
+      '/api/tus/123e4567-e89b-42d3-a456-42661417400',
+      '/api/media/123e4567-e89b-42d3-a456-426614174000',
+      'javascript:alert(1)',
+    ]) {
+      expect(isTusUploadUrl(bad), String(bad)).toBe(false);
+    }
   });
 
   it('fingerprint membedakan file berbeda', () => {

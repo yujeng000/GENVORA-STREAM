@@ -42,13 +42,6 @@ impl LibreTranslate {
             api_key: cfg.api_key.clone(),
         })
     }
-
-    /// Hapus API key dari pesan yang berasal dari server sebelum ditampilkan/dicatat.
-    /// Key diganti SEBELUM pemotongan (lihat `providers::scrub`): urutan lama
-    /// memotong lebih dulu, sehingga key di batas potong bocor sebagian.
-    fn scrub(&self, msg: &str) -> String {
-        crate::providers::scrub(msg, self.api_key.as_ref(), &[])
-    }
 }
 
 impl TranslationProvider for LibreTranslate {
@@ -68,7 +61,9 @@ impl TranslationProvider for LibreTranslate {
                 200 => {}
                 429 => return Err(ProviderError::Unavailable("batas permintaan provider tercapai".into())),
                 500..=599 => return Err(ProviderError::Unavailable(format!("server provider error ({status})"))),
-                _ => return Err(ProviderError::Rejected(self.scrub(v["error"].as_str().unwrap_or("permintaan ditolak")))),
+                // Detail server dibuang: dapat menggemakan teks segmen atau API key,
+                // termasuk sebagian, sehingga pembersihan exact-match tidak cukup.
+                _ => return Err(ProviderError::Rejected(format!("permintaan ditolak provider ({status})"))),
             }
             match &v["translatedText"] {
                 Value::Array(a) => a.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| ProviderError::Invalid("elemen hasil bukan teks".into()))).collect(),
@@ -113,8 +108,7 @@ mod tests {
         cfg.api_key = Some(Secret::new("S3CRET-KEY"));
         let p = LibreTranslate::new(&cfg).unwrap();
         assert_eq!(p.info().kind, ProviderKind::Remote);
-        assert_eq!(p.scrub("invalid key S3CRET-KEY!"), "invalid key ***!");
-        assert!(!p.scrub(&format!("{}S3CRET-KEY", "x".repeat(196))).contains("S3CR"), "key di batas potong tidak bocor sebagian");
+        // detail error server dibuang di translate(); scrub engine diuji di providers
         assert!(!format!("{cfg:?}").contains("S3CRET-KEY"), "Debug config tidak boleh membocorkan key");
     }
 

@@ -10,6 +10,28 @@ from typing import Iterator, Optional, Tuple
 
 Segment = Tuple[float, float, str]
 
+LOG_LIMIT = 64 * 1024  # byte stderr whisper-cli yang paling banyak dibaca ke memori
+
+
+def _read_log_ends(err, limit: int = LOG_LIMIT) -> str:
+    """Baca awal+akhir log stderr saja (total <= limit byte).
+
+    Awal memuat baris deteksi bahasa, akhir memuat sebab kegagalan; bagian tengah
+    log proses yang sangat panjang tidak perlu masuk memori.
+    """
+    err.seek(0, 2)
+    size = err.tell()
+    if size <= limit:
+        err.seek(0)
+        data = err.read()
+    else:
+        half = limit // 2
+        err.seek(0)
+        head = err.read(half)
+        err.seek(size - (limit - half))
+        data = head + err.read(limit - half)
+    return data.decode("utf-8", "replace")
+
 
 class FasterWhisperTranscriber:
     """ASR sungguhan memakai faster-whisper (CTranslate2). Model diunduh otomatis saat pertama dipakai."""
@@ -81,8 +103,7 @@ class WhisperCppTranscriber:
                             yield (int(h1) * 3600 + int(m1) * 60 + float(s1),
                                    int(h2) * 3600 + int(m2) * 60 + float(s2), text)
                     code = proc.wait()
-                    err.seek(0)
-                    log = err.read().decode("utf-8", "replace")
+                    log = _read_log_ends(err)
                     if code != 0:
                         raise RuntimeError(f"whisper-cli keluar dengan kode {code}: {log[-500:]}")
                     found = self.DETECTED.search(log)

@@ -47,6 +47,8 @@ pub struct AppState {
     pub relay: relay::Relay,
     /// Cache singkat status terpasangnya yt-dlp (menjalankan --version tidak murah).
     pub ytdlp_probe: Mutex<Option<(std::time::Instant, bool)>>,
+    /// Cache 60 detik ketersediaan (ffprobe, ffmpeg) untuk /api/health.
+    pub tool_probe: tokio::sync::Mutex<Option<(std::time::Instant, bool, bool)>>,
     /// Engine terjemahan (None bila provider/rantai terjemahan tidak diset).
     pub translation: Option<translation::TranslationEngine>,
     /// Engine TTS untuk dubbing (None bila GENVORA_TTS_PROVIDER tidak diset).
@@ -152,6 +154,7 @@ pub async fn build_app_with_engines(
         engine_gate: Arc::new(tokio::sync::Semaphore::new(1)),
         relay,
         ytdlp_probe: Mutex::new(None),
+        tool_probe: tokio::sync::Mutex::new(None),
         translation,
         tts,
         tus_busy: Mutex::new(HashSet::new()),

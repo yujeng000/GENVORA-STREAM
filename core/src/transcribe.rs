@@ -18,7 +18,7 @@ pub fn language_param(job: &Job) -> Option<String> {
 
 pub fn audio_args(input: &Path, output: &Path) -> Vec<String> {
     let s = |p: &Path| p.to_string_lossy().to_string();
-    let mut a: Vec<String> = ["-nostdin", "-v", "error", "-y", "-i"].map(String::from).to_vec();
+    let mut a: Vec<String> = ["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-i"].map(String::from).to_vec();
     a.push(s(input));
     a.extend(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-progress", "pipe:1", "-nostats", "-f", "wav"].map(String::from));
     a.push(s(output));
@@ -134,6 +134,7 @@ mod tests {
     fn audio_args_extract_first_track_as_16k_mono_wav() {
         let a = audio_args(Path::new("/m/original.mkv"), Path::new("/a/audio.tmp.wav")).join(" ");
         assert!(a.contains("-map 0:a:0") && a.contains("-ar 16000") && a.contains("-ac 1") && a.contains("pcm_s16le"));
+        assert!(a.contains("-protocol_whitelist file -i /m/original.mkv"), "hanya berkas lokal: {a}");
         assert!(a.contains("-i /m/original.mkv") && a.ends_with("/a/audio.tmp.wav"));
     }
 }

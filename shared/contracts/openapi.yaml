@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GenVora-Stream Core API
-  version: 0.6.0
+  version: 0.7.0
   description: >
     Sumber kebenaran kontrak antara web (TypeScript), core (Rust) dan, mulai v0.3, engine AI (Python).
     Tipe TypeScript di-generate dengan `npm run gen:api` (apps/web). Test `openapi_documents_every_route`

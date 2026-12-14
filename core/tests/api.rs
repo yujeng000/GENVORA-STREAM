@@ -125,3 +125,99 @@ async fn openapi_documents_every_route() {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");
     }
 }
+
+#[tokio::test]
+async fn host_and_origin_guard_blocks_rebinding_and_csrf_but_keeps_dev_and_proxy() {
+    let e = env_with(|c| {
+        c.cors_origins = vec!["http://localhost:5173".into(), "http://127.0.0.1:5173".into()];
+        c.allowed_hosts = vec!["genvora.contoh.com".into()];
+    })
+    .await;
+    let with_host = |h: &str| Request::get("/api/health").header(header::HOST, h).body(Body::empty()).unwrap();
+
+    // DNS rebinding: nama asing ditolak walau endpointnya publik.
+    let (s, h, b) = send(&e.app, with_host("jahat.contoh.com:8080")).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(as_json(&b)["error"]["code"], "forbidden");
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "header keamanan juga untuk 403");
+    for h in ["localhost:8080", "127.0.0.1:8080", "[::1]:8080", "genvora.contoh.com"] {
+        assert_eq!(send(&e.app, with_host(h)).await.0, StatusCode::OK, "{h}");
+    }
+    assert_eq!(send(&e.app, get("/api/health")).await.0, StatusCode::OK, "tanpa Host: klien non-browser");
+
+    fn validate(host: Option<&str>, origin: Option<&str>) -> Request<Body> {
+        let mut r = Request::post("/api/sources/validate").header(header::CONTENT_TYPE, "application/json");
+        if let Some(h) = host { r = r.header(header::HOST, h); }
+        if let Some(o) = origin { r = r.header(header::ORIGIN, o); }
+        r.body(Body::from(json!({ "url": "::" }).to_string())).unwrap()
+    }
+    // CSRF lintas situs, origin buram, aplikasi lokal lain, dan tanpa Host pun ditolak.
+    for (h, o) in [
+        (Some("127.0.0.1:8080"), Some("https://jahat.contoh.com")),
+        (Some("127.0.0.1:8080"), Some("null")),
+        (Some("127.0.0.1:8080"), Some("http://localhost:9999")),
+        (Some("localhost:8080"), Some("http://localhost:9999")),
+        (None, Some("https://jahat.contoh.com")),
+    ] {
+        assert_eq!(send(&e.app, validate(h, o)).await.0, StatusCode::FORBIDDEN, "{h:?} {o:?}");
+    }
+    // Same-origin, proxy Vite, origin dev langsung, reverse proxy ber-Host asli, dan curl.
+    for (h, o) in [
+        (Some("127.0.0.1:8080"), Some("http://127.0.0.1:8080")),
+        (Some("localhost:5173"), Some("http://localhost:5173")),
+        (Some("127.0.0.1:8080"), Some("http://localhost:5173")),
+        (Some("127.0.0.1:8080"), Some("http://127.0.0.1:5173")),
+        (Some("genvora.contoh.com"), Some("https://genvora.contoh.com")),
+        (Some("127.0.0.1:8080"), None),
+        (None, None),
+    ] {
+        assert_eq!(send(&e.app, validate(h, o)).await.0, StatusCode::OK, "{h:?} {o:?}");
+    }
+
+    // GET lintas origin tetap urusan CORS (tanpa izin baca), preflight dev tetap jalan.
+    let req = Request::get("/api/health").header(header::HOST, "127.0.0.1:8080").header(header::ORIGIN, "https://jahat.contoh.com").body(Body::empty()).unwrap();
+    let (s, h, _) = send(&e.app, req).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!h.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    let req = Request::builder().method("OPTIONS").uri("/api/settings")
+        .header(header::HOST, "127.0.0.1:8080").header(header::ORIGIN, "http://localhost:5173")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "PUT").body(Body::empty()).unwrap();
+    let (s, h, _) = send(&e.app, req).await;
+    assert!(s.is_success(), "preflight dev: {s}");
+    assert_eq!(h[header::ACCESS_CONTROL_ALLOW_ORIGIN], "http://localhost:5173");
+}
+
+#[tokio::test]
+async fn security_and_cache_headers_for_api_and_spa() {
+    let e = env_with(|c| {
+        let web = c.storage_dir.parent().unwrap().join("web");
+        std::fs::create_dir_all(web.join("assets")).unwrap();
+        std::fs::write(web.join("index.html"), "<!doctype html><title>GenVora</title>").unwrap();
+        std::fs::write(web.join("assets/index-Ab12Cd34.js"), "console.log(1)").unwrap();
+        c.web_dir = Some(web);
+    })
+    .await;
+
+    let (s, h, _) = send(&e.app, get("/api/health")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(h[header::REFERRER_POLICY], "same-origin");
+    assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+    assert!(!h.contains_key(header::CONTENT_SECURITY_POLICY), "CSP khusus halaman");
+
+    for uri in ["/", "/antrean", "/index.html"] {
+        let (s, h, _) = send(&e.app, get(uri)).await;
+        assert_eq!(s, StatusCode::OK, "{uri}");
+        let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.contains("script-src 'self'") && csp.contains("frame-ancestors 'none'") && csp.contains("media-src 'self' blob: http: https:"), "{csp}");
+        assert_eq!(h[header::CACHE_CONTROL], "no-cache", "{uri}");
+        assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+    }
+    let (s, h, _) = send(&e.app, get("/assets/index-Ab12Cd34.js")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(h[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+    assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    // Aset hilang dijawab fallback index; tidak boleh ikut abadi.
+    let (_, h, _) = send(&e.app, get("/assets/hilang.js")).await;
+    assert_eq!(h[header::CACHE_CONTROL], "no-cache");
+}

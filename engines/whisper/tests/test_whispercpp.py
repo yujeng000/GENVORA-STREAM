@@ -6,7 +6,7 @@ import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from transcriber import WhisperCppTranscriber  # noqa: E402
+from transcriber import WhisperCppTranscriber, _read_log_ends  # noqa: E402
 
 
 class WhisperCppTest(unittest.TestCase):
@@ -41,6 +41,30 @@ class WhisperCppTest(unittest.TestCase):
         meta, segs = e.transcribe(self.wav, None)
         self.assertEqual(list(segs), [(0.0, 1.5, "Halo"), (3602.0, 3603.0, "dunia")])
         self.assertEqual((meta["language"], meta["language_probability"], meta["duration"]), ("ja", 0.9, 1.0))
+
+    def test_stderr_read_is_capped_to_head_and_tail(self):
+        with tempfile.TemporaryFile() as err:
+            err.write(b"AWAL" + b"x" * 500_000 + b"AKHIR")
+            log = _read_log_ends(err, limit=1024)
+        self.assertLessEqual(len(log.encode()), 1024)
+        self.assertTrue(log.startswith("AWAL") and log.endswith("AKHIR"))
+        with tempfile.TemporaryFile() as err:
+            err.write("pendek".encode())
+            self.assertEqual(_read_log_ends(err, limit=1024), "pendek")
+
+    def test_huge_stderr_still_detects_language_and_reports_tail(self):
+        e = self.engine(
+            'print("x: auto-detected language: ja (p = 0.900000)", file=sys.stderr)\n'
+            'sys.stderr.write("x" * 500000)\n'
+            'print("[00:00:00.000 --> 00:00:01.000]   Halo")'
+        )
+        meta, segs = e.transcribe(self.wav, None)
+        self.assertEqual(list(segs), [(0.0, 1.0, "Halo")])
+        self.assertEqual(meta["language"], "ja", "deteksi di awal log tidak boleh hilang oleh batas baca")
+        _, segs = self.engine('sys.stderr.write("x" * 500000 + "SEBAB-GAGAL")\nsys.exit(2)').transcribe(self.wav, None)
+        with self.assertRaises(RuntimeError) as cm:
+            list(segs)
+        self.assertIn("SEBAB-GAGAL", str(cm.exception))
 
     def test_language_flag(self):
         e = self.engine("")

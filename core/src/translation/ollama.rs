@@ -69,7 +69,8 @@ impl TranslationProvider for Ollama {
                     return Err(ProviderError::Rejected(format!("model '{}' belum diunduh di Ollama (jalankan `ollama pull`)", self.model)));
                 }
                 if status != 200 {
-                    return Err(status_error(status, v["error"].as_str().unwrap_or("")));
+                    // detail server dibuang (dapat menggemakan teks segmen)
+                    return Err(status_error(status, ""));
                 }
                 let text = v["message"]["content"].as_str().ok_or_else(|| ProviderError::Invalid("message.content tidak ada".into()))?;
                 let cleaned = llm::clean_output(text);

@@ -350,6 +350,9 @@ pub struct Config {
     pub storage_dir: PathBuf,
     pub max_upload_bytes: u64,
     pub cors_origins: Vec<String>,
+    /// Host tambahan yang boleh muncul di header `Host` (mis. nama publik di
+    /// balik reverse proxy). Loopback, host bind, dan host origin CORS selalu boleh.
+    pub allowed_hosts: Vec<String>,
     pub allow_remote: bool,
     /// Jika diisi, hasil build web (`apps/web/dist`) disajikan oleh backend.
     pub web_dir: Option<PathBuf>,
@@ -388,6 +391,7 @@ impl Config {
             storage_dir,
             max_upload_bytes: 2048 * 1024 * 1024,
             cors_origins: vec![],
+            allowed_hosts: vec![],
             allow_remote: false,
             web_dir: None,
             password: None,
@@ -427,6 +431,9 @@ impl Config {
             if p.expose().chars().count() < 8 {
                 return Err("GENVORA_PASSWORD minimal 8 karakter".into());
             }
+            if p.expose().len() > crate::auth::MAX_PASSWORD_BYTES {
+                return Err(format!("GENVORA_PASSWORD maksimal {} byte", crate::auth::MAX_PASSWORD_BYTES));
+            }
         }
         if !c.bind.ip().is_loopback() && !(c.allow_remote && c.password.is_some()) {
             return Err("GENVORA_BIND bukan loopback. Untuk membuka ke jaringan set GENVORA_ALLOW_REMOTE=1 DAN GENVORA_PASSWORD (minimal 8 karakter), \
@@ -440,9 +447,21 @@ impl Config {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        c.allowed_hosts = get("GENVORA_ALLOWED_HOSTS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for h in &c.allowed_hosts {
+            if crate::api::parse_authority(h).is_none() {
+                return Err(format!("GENVORA_ALLOWED_HOSTS tidak valid: {h:?} (isi host atau host:port, tanpa skema, mis. genvora.contoh.com)"));
+            }
+        }
         c.web_dir = get("GENVORA_WEB_DIR").map(PathBuf::from);
         c.cookie_secure = flag("GENVORA_COOKIE_SECURE", false);
-        c.session_ttl_secs = num("GENVORA_SESSION_HOURS")?.unwrap_or(168).saturating_mul(3600);
+        // 1 jam sampai 30 hari; nilai raksasa tidak boleh membuat sesi praktis abadi.
+        c.session_ttl_secs = num("GENVORA_SESSION_HOURS")?.unwrap_or(168).clamp(1, 24 * 30) * 3600;
         c.job_concurrency = num("GENVORA_JOB_CONCURRENCY")?.unwrap_or(1).clamp(1, 8) as usize;
         c.auto_prepare = flag("GENVORA_AUTO_PREPARE", true);
         c.engine_url = match get("GENVORA_ENGINE_URL").as_deref() {

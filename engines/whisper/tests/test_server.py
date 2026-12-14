@@ -11,7 +11,7 @@ import unittest
 import wave
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from server import make_server  # noqa: E402
+from server import Handler, host_allowed, make_server  # noqa: E402
 from transcriber import FakeTranscriber  # noqa: E402
 
 
@@ -36,10 +36,11 @@ class EngineTest(unittest.TestCase):
     def tearDown(self):
         self.srv.shutdown(); self.srv.server_close(); self.tmp.cleanup()
 
-    def post(self, body, raw=False):
+    def post(self, body, raw=False, headers=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         data = body if raw else json.dumps(body)
-        c.request("POST", "/transcribe", body=data, headers={"Content-Type": "application/json"})
+        c.request("POST", "/transcribe", body=data,
+                  headers={"Content-Type": "application/json"} if headers is None else headers)
         r = c.getresponse()
         return r.status, r.read().decode()
 
@@ -113,7 +114,7 @@ class EngineTest(unittest.TestCase):
         self.srv.transcriber = slow
         body = json.dumps({"audio_path": long_wav}).encode()
         s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
-        s.sendall(b"POST /transcribe HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        s.sendall(b"POST /transcribe HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
         buf = b""
         while b'"progress"' not in buf:          # tunggu progres pertama
             buf += s.recv(4096)
@@ -123,6 +124,87 @@ class EngineTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(slow.closed, 1, "generator harus ditutup setelah klien memutus koneksi")
         self.assertEqual(slow.finished, 0, "transkripsi tidak boleh dilanjutkan sampai selesai")
+
+    def test_host_allowlist(self):
+        for ok in [None, "127.0.0.1", "127.0.0.1:8765", "127.5.0.1:1", "localhost", "LOCALHOST:8765",
+                   "localhost.", "[::1]", "[::1]:8765", "::1"]:
+            self.assertTrue(host_allowed(ok), ok)
+        for bad in ["", "evil.example", "evil.example:8765", "192.168.1.10:8765", "0.0.0.0",
+                    "127.0.0.1.evil.example", "127.0.0.1:abc", "127.0.0.1:99999", "user@127.0.0.1",
+                    "127.0.0.1/path", "[::1", "127.1", "0x7f000001"]:
+            self.assertFalse(host_allowed(bad), bad)
+        # di kawat: Host asing ditolak untuk GET maupun POST, localhost diterima
+        c = http.client.HTTPConnection("127.0.0.1", self.port)
+        c.request("GET", "/health", headers={"Host": "evil.example"})
+        self.assertEqual(c.getresponse().status, 403)
+        self.assertEqual(self.post({"audio_path": self.wav},
+                                   headers={"Content-Type": "application/json", "Host": "evil.example"})[0], 403)
+        self.assertEqual(self.fake.started, 0)
+        c = http.client.HTTPConnection("127.0.0.1", self.port)
+        c.request("GET", "/health", headers={"Host": f"localhost:{self.port}"})
+        self.assertEqual(c.getresponse().status, 200)
+
+    def test_post_requires_json_object(self):
+        body = {"audio_path": self.wav}
+        self.assertEqual(self.post(body, headers={"Content-Type": "text/plain"})[0], 415)
+        self.assertEqual(self.post(body, headers={})[0], 415)
+        self.assertEqual(self.post("[]", raw=True)[0], 400)
+        self.assertEqual(self.post('"teks"', raw=True)[0], 400)
+        self.assertEqual(self.fake.started, 0)
+        self.assertEqual(self.post(body, headers={"Content-Type": "application/json; charset=utf-8"})[0], 200)
+
+    def test_socket_timeout_is_set(self):
+        self.assertEqual(Handler.timeout, 30)
+
+    def test_full_job_queue_is_503_but_health_still_works(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class Blocking(FakeTranscriber):
+            def transcribe(self, *a, **k):
+                entered.set()
+                release.wait(5)
+                return super().transcribe(*a, **k)
+
+        self.srv.transcriber = Blocking()
+        self.srv.job_slots = threading.BoundedSemaphore(1)
+        first = []
+        t = threading.Thread(target=lambda: first.append(self.post({"audio_path": self.wav})[0]))
+        t.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            self.assertEqual(self.post({"audio_path": self.wav})[0], 503)
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            c.request("GET", "/health")
+            self.assertEqual(c.getresponse().status, 200, "health tidak boleh ikut antre job")
+        finally:
+            release.set()
+            t.join(5)
+        self.assertEqual(first, [200])
+        self.assertEqual(self.post({"audio_path": self.wav})[0], 200, "slot harus dilepas setelah job selesai")
+
+    def test_connection_limit_is_503(self):
+        entered, release = threading.Event(), threading.Event()
+
+        class Blocking(FakeTranscriber):
+            def transcribe(self, *a, **k):
+                entered.set()
+                release.wait(5)
+                return super().transcribe(*a, **k)
+
+        self.srv.transcriber = Blocking()
+        self.srv._connections = threading.BoundedSemaphore(1)
+        t = threading.Thread(target=lambda: self.post({"audio_path": self.wav}))
+        t.start()
+        try:
+            self.assertTrue(entered.wait(5))
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            c.request("GET", "/health")
+            r = c.getresponse()
+            self.assertEqual(r.status, 503)
+            r.read()
+        finally:
+            release.set()
+            t.join(5)
 
     def test_refuses_non_loopback_bind(self):
         for host in ["0.0.0.0", "192.168.1.10", "example.com", ""]:

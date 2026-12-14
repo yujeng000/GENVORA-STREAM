@@ -117,7 +117,7 @@ async fn happy_path_imports_into_library_like_an_upload() {
     assert_eq!(s, StatusCode::OK);
     let m = as_json(&b);
     assert_eq!(m["display_name"], "Video Uji - Hebat.mp4", "pemisah path pada judul harus dinetralkan");
-    assert_eq!(m["source_url"], URL_OK);
+    assert_eq!(m["source_url"], "https://93.184.216.34/watch", "query tidak disimpan di metadata");
     assert_eq!((m["browser_playable"].as_bool(), m["info"]["video"]["width"].as_u64()), (Some(true), Some(160)));
     assert_eq!(std::fs::read(e.dir.join("storage/uploads").join(&media_id).join("original.mp4")).unwrap(), video);
     assert_eq!(temp_import_dirs(&e), 0, "folder unduhan sementara harus dibersihkan");

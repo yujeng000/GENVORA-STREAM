@@ -52,6 +52,9 @@ pub fn resolve_addr(cfg: &crate::config::TranslationProviderConfig, default_url:
 }
 
 /// Pemetaan status HTTP ke galat provider yang sama untuk semua adapter.
+/// `detail` HANYA boleh teks statis milik kita (mis. petunjuk health), tidak pernah
+/// isi respons provider: server dapat menggemakan teks segmen/key, dan pemotongan
+/// panjang di sini akan membuat pembersihan exact-match di engine tidak lagi cocok.
 pub fn status_error(status: u16, detail: &str) -> ProviderError {
     let d: String = detail.chars().filter(|c| !c.is_control()).take(200).collect();
     match status {

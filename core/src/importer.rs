@@ -18,6 +18,34 @@ use uuid::Uuid;
 
 const VIDEO_EXTS: [&str; 4] = ["mp4", "mkv", "webm", "mov"];
 
+/// URL asal yang disimpan di metadata media: tanpa query/fragmen, yang dapat memuat
+/// token tanda tangan atau pelacak. URL utuh hanya dipakai job yang sedang berjalan.
+/// Konsekuensi yang disadari: tautan seperti `watch?v=...` kehilangan id videonya.
+pub fn stored_source_url(url: &str) -> String {
+    url.split(['?', '#']).next().unwrap_or_default().to_string()
+}
+
+/// Total byte berkas langsung di folder impor (yt-dlp menulis rata di sana).
+async fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return 0 };
+    let mut total = 0u64;
+    while let Ok(Some(e)) = rd.next_entry().await {
+        if let Ok(m) = e.metadata().await {
+            if m.is_file() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+/// Batas folder sementara impor: `--max-filesize` tidak selalu berlaku (ukuran tak
+/// diketahui/HLS) dan penggabungan menampung video + audio + hasil. Tiga kali batas
+/// unggahan plus kelonggaran memberi ruang gabungan normal tanpa membiarkan disk penuh.
+fn temp_limit(max_upload_bytes: u64) -> u64 {
+    max_upload_bytes.saturating_mul(3).saturating_add(64 * 1024 * 1024)
+}
+
 pub fn download_args(url: &str, out_template: &Path, max_bytes: u64, max_minutes: u64, max_height: u32) -> Vec<String> {
     let mut a: Vec<String> = [
         "--ignore-config", "--no-playlist", "--no-warnings", "--quiet", "--progress", "--newline", "--restrict-filenames", "--no-mtime",
@@ -123,11 +151,20 @@ async fn download_and_ingest(st: &SharedState, job: &Job, cancel: &CancellationT
 
     let mut lines = BufReader::new(stdout).lines();
     let mut best = 0.0f64; // progres monoton: video dan audio diunduh bergantian
+    // Penjaga disk: unduhan yang ukurannya tidak diketahui yt-dlp tetap berhenti di batas folder.
+    let mut watchdog = tokio::time::interval(std::time::Duration::from_secs(5));
+    watchdog.tick().await; // tick pertama interval langsung; pemeriksaan mulai 5 detik lagi
     loop {
         tokio::select! {
             _ = cancel.cancelled() => {
                 let _ = child.kill().await;
                 return Err(RunError::Cancelled);
+            }
+            _ = watchdog.tick() => {
+                if dir_bytes(dir).await > temp_limit(st.config.max_upload_bytes) {
+                    let _ = child.kill().await;
+                    return Err(fail("Unduhan dihentikan: folder sementara melewati batas ukuran.".into()));
+                }
             }
             line = lines.next_line() => match line {
                 Ok(Some(l)) => if let Some(p) = parse_progress(&l) {
@@ -156,7 +193,7 @@ async fn download_and_ingest(st: &SharedState, job: &Job, cancel: &CancellationT
     // 4) validasi isi + masuk Pustaka (sama seperti upload)
     let id = Uuid::new_v4();
     let rec = finalize_upload(st, &file, size, display_name_for(title, &file), id).await.map_err(|e| fail(e.user_message()))?;
-    let source = url.to_string();
+    let source = stored_source_url(url);
     let _ = st.storage.update_record(rec.id, |r| r.source_url = Some(source)).await;
     st.jobs.set_media(job.id, rec.id).await.map_err(|e| fail(e.user_message()))?;
     Ok(())
@@ -203,5 +240,25 @@ mod tests {
         assert_eq!(display_name_for(None, Path::new("/t/video.mkv")), "video.mkv");
         assert_eq!(display_name_for(Some("  "), Path::new("/t/video.mp4")), "video.mp4");
         assert_eq!(display_name_for(Some("Akhir titik..."), Path::new("/t/video.mp4")), "Akhir titik.mp4");
+    }
+
+    #[test]
+    fn stored_source_url_drops_query_and_fragment() {
+        assert_eq!(stored_source_url("https://x.test/v/123?token=rahasia&sig=abc#t=5"), "https://x.test/v/123");
+        assert_eq!(stored_source_url("https://x.test/v/123"), "https://x.test/v/123");
+        assert_eq!(stored_source_url("https://x.test/watch?v=abc"), "https://x.test/watch");
+        assert!(temp_limit(100) > 300 && temp_limit(u64::MAX) == u64::MAX, "tanpa overflow");
+    }
+
+    #[tokio::test]
+    async fn dir_bytes_sums_flat_files_only() {
+        let dir = std::env::temp_dir().join(format!("genvora-import-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("video.mp4.part"), vec![0u8; 1000]).unwrap();
+        std::fs::write(dir.join("video.m4a.part"), vec![0u8; 500]).unwrap();
+        std::fs::write(dir.join("sub/abaikan"), vec![0u8; 9999]).unwrap();
+        assert_eq!(dir_bytes(&dir).await, 1500);
+        assert_eq!(dir_bytes(&dir.join("tidak-ada")).await, 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

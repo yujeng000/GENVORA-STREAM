@@ -36,6 +36,13 @@ use uuid::Uuid;
 const MAX_SESSIONS: usize = 32;
 const SESSION_TTL: Duration = Duration::from_secs(6 * 3600);
 const MAX_PLAYLIST_BYTES: usize = 4 * 1024 * 1024;
+/// Batas tulis ulang playlist: masukan 4 MB berisi baris/URI sangat pendek dapat
+/// mengembang jauh lebih besar setelah tiap URI ditandatangani, jadi baris, jumlah
+/// URI, dan keluaran dibatasi sendiri. Playlist normal berjam-jam tetap jauh di bawahnya.
+const MAX_PLAYLIST_LINES: usize = 200_000;
+const MAX_PLAYLIST_LINE_BYTES: usize = 8192;
+const MAX_PLAYLIST_URIS: usize = 100_000;
+const MAX_PLAYLIST_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_BODY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const MAX_PARALLEL: usize = 16;
@@ -197,8 +204,8 @@ fn resolve_ref(base: &Url, raw: &str, map: &dyn Fn(&str) -> String) -> Option<St
     matches!(u.scheme(), "http" | "https").then(|| map(u.as_str()))
 }
 
-/// Ganti nilai `URI="..."` pada satu baris tag HLS.
-fn rewrite_attr_uris(line: &str, base: &Url, map: &dyn Fn(&str) -> String) -> String {
+/// Ganti nilai `URI="..."` pada satu baris tag HLS. `None` bila jumlah URI melewati batas.
+fn rewrite_attr_uris(line: &str, base: &Url, map: &dyn Fn(&str) -> String, uris: &mut usize) -> Option<String> {
     let mut out = String::with_capacity(line.len() + 64);
     let mut rest = line;
     while let Some(i) = rest.find("URI=\"") {
@@ -207,6 +214,10 @@ fn rewrite_attr_uris(line: &str, base: &Url, map: &dyn Fn(&str) -> String) -> St
         match tail.find('"') {
             Some(j) => {
                 let val = &tail[..j];
+                *uris += 1;
+                if *uris > MAX_PLAYLIST_URIS {
+                    return None;
+                }
                 if val.starts_with("data:") {
                     out.push_str(val);
                 } else {
@@ -221,26 +232,40 @@ fn rewrite_attr_uris(line: &str, base: &Url, map: &dyn Fn(&str) -> String) -> St
         }
     }
     out.push_str(rest);
-    out
+    Some(out)
 }
 
 /// Tulis ulang playlist HLS: semua URL (segmen, kunci, peta init, playlist varian, rendisi) lewat `map`.
-pub fn rewrite_playlist(text: &str, base: &Url, map: &dyn Fn(&str) -> String) -> String {
+/// `None` bila baris/jumlah URI/keluaran melewati batas (playlist rekayasa ditolak utuh, bukan dipotong).
+pub fn rewrite_playlist(text: &str, base: &Url, map: &dyn Fn(&str) -> String) -> Option<String> {
     let mut out = String::with_capacity(text.len() + text.len() / 2);
-    for raw in text.lines() {
+    let mut uris = 0usize;
+    for (n, raw) in text.lines().enumerate() {
+        if n >= MAX_PLAYLIST_LINES || raw.len() > MAX_PLAYLIST_LINE_BYTES {
+            return None;
+        }
         let line = raw.trim_end();
         if line.trim().is_empty() {
             out.push('\n');
             continue;
         }
         if line.starts_with('#') {
-            out.push_str(&rewrite_attr_uris(line, base, map));
-        } else if let Some(u) = resolve_ref(base, line, map) {
-            out.push_str(&u);
+            out.push_str(&rewrite_attr_uris(line, base, map, &mut uris)?);
+        } else {
+            uris += 1;
+            if uris > MAX_PLAYLIST_URIS {
+                return None;
+            }
+            if let Some(u) = resolve_ref(base, line, map) {
+                out.push_str(&u);
+            }
         }
         out.push('\n');
+        if out.len() > MAX_PLAYLIST_OUTPUT_BYTES {
+            return None;
+        }
     }
-    out
+    Some(out)
 }
 
 fn safe_content_type(ct: &str) -> String {
@@ -355,7 +380,9 @@ pub async fn fetch(State(st): State<SharedState>, Path(id): Path<String>, Query(
         if !text.trim_start_matches('\u{feff}').trim_start().starts_with("#EXTM3U") {
             return err(StatusCode::BAD_GATEWAY, "upstream_error", "Sumber tidak mengembalikan playlist HLS yang valid (mungkin tautan kedaluwarsa atau diblokir)");
         }
-        let body = rewrite_playlist(&text, &final_url, &|abs| st.relay.url_for(&id, abs));
+        let Some(body) = rewrite_playlist(&text, &final_url, &|abs| st.relay.url_for(&id, abs)) else {
+            return err(StatusCode::BAD_GATEWAY, "upstream_error", "Playlist terlalu besar atau tidak wajar");
+        };
         return (
             [
                 (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
@@ -415,7 +442,7 @@ mod tests {
     fn rewrites_every_uri_kind() {
         let base = Url::parse("https://cdn.example/v/a/master.m3u8?t=1").unwrap();
         let pl = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x1\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"/aud/a.m3u8\",NAME=\"x\"\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"data:text/plain;base64,AAAA\"\n#EXTINF:4.0,\nseg1.ts\n#EXTINF:4.0,\nhttps://other.example/s2.ts?x=1&y=2\n\n#EXT-X-ENDLIST\n";
-        let out = rewrite_playlist(pl, &base, &|u| format!("<{u}>"));
+        let out = rewrite_playlist(pl, &base, &|u| format!("<{u}>")).unwrap();
         assert!(out.contains("URI=\"<https://cdn.example/v/a/key.bin>\",IV=0x1"), "{out}");
         assert!(out.contains("URI=\"<https://cdn.example/v/a/init.mp4>\""));
         assert!(out.contains("URI=\"<https://cdn.example/aud/a.m3u8>\",NAME=\"x\""));
@@ -428,7 +455,7 @@ mod tests {
     #[test]
     fn non_http_references_are_dropped() {
         let base = Url::parse("https://cdn.example/a.m3u8").unwrap();
-        let out = rewrite_playlist("#EXTM3U\nfile:///etc/passwd\nftp://x/y.ts\n#EXT-X-MAP:URI=\"javascript:alert(1)\"\n", &base, &|u| format!("<{u}>"));
+        let out = rewrite_playlist("#EXTM3U\nfile:///etc/passwd\nftp://x/y.ts\n#EXT-X-MAP:URI=\"javascript:alert(1)\"\n", &base, &|u| format!("<{u}>")).unwrap();
         assert!(!out.contains("passwd") && !out.contains("ftp://") && !out.contains("javascript"), "{out}");
     }
 
@@ -481,5 +508,24 @@ mod tests {
         assert!(strict.client.get(&url).send().await.is_err(), "host yang resolve ke loopback harus ditolak");
         let dev = Relay::new(true).unwrap();
         assert_eq!(dev.client.get(&url).send().await.unwrap().status(), 200);
+    }
+
+    #[test]
+    fn playlist_rewrite_is_bounded() {
+        let base = Url::parse("https://cdn.example/a.m3u8").unwrap();
+        let map = |u: &str| format!("<{u}>");
+        // Baris raksasa, terlalu banyak baris, dan terlalu banyak URI ditolak utuh.
+        assert!(rewrite_playlist(&format!("#EXTM3U\n{}.ts\n", "a".repeat(MAX_PLAYLIST_LINE_BYTES)), &base, &map).is_none());
+        assert!(rewrite_playlist(&"#x\n".repeat(MAX_PLAYLIST_LINES + 1), &base, &map).is_none());
+        assert!(rewrite_playlist(&"a.ts\n".repeat(MAX_PLAYLIST_URIS + 1), &base, &map).is_none());
+        // URI atribut ikut dihitung, bukan hanya baris segmen.
+        let attr = format!("#EXT-X-MAP:{}\n", "URI=\"a\" ".repeat(900));
+        assert!(attr.len() <= MAX_PLAYLIST_LINE_BYTES + 1);
+        assert!(rewrite_playlist(&attr.repeat(MAX_PLAYLIST_URIS / 900 + 1), &base, &map).is_none());
+        // Keluaran yang mengembang melewati batas (tanda tangan panjang) juga ditolak.
+        let long_map = |_: &str| "x".repeat(4096);
+        assert!(rewrite_playlist(&"a.ts\n".repeat(MAX_PLAYLIST_OUTPUT_BYTES / 4096 + 1), &base, &long_map).is_none());
+        // Playlist normal yang besar tetap lolos.
+        assert!(rewrite_playlist(&"#EXTINF:4,\na.ts\n".repeat(10_000), &base, &map).is_some());
     }
 }

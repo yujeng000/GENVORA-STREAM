@@ -560,7 +560,7 @@ async fn provider_error_text_is_scrubbed_of_the_api_key() {
     let job = translate_and_wait(&e, &id).await;
     assert_eq!(job["status"], "failed");
     let msg = job["error"].as_str().unwrap();
-    assert!(!msg.contains("S3CRET-KEY") && msg.contains("***"), "{msg}");
+    assert!(!msg.contains("S3CRET") && !msg.contains("Invalid API key"), "detail provider dibuang utuh: {msg}");
     assert!(!get_json(&e, &format!("/api/media/{id}/translation")).await.1.to_string().contains("S3CRET-KEY"));
 }
 

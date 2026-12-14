@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test E2E browser (Playwright + Chromium) untuk v0.6 (mencakup v0.1-v0.5).
+"""Test E2E browser (Playwright + Chromium) untuk v0.7 (mencakup v0.1-v0.6; v0.7 stabilisasi, tanpa fitur baru).
 
 Fase A (tanpa kata sandi): saklar terjemahan/dubbing, upload tus (termasuk koneksi diputus di tengah),
 konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, impor dari tautan (yt-dlp palsu), transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
@@ -8,44 +8,96 @@ Fase C (v0.4, provider terjemahan TIRUAN `mock`): terjemahkan dari UI, subtitle 
 Fase D (v0.5, provider TTS TIRUAN `mock` = nada, bukan suara): buat dubbing dari UI, putar trek dubbing yang disinkronkan, kembali ke audio asli, bertahan setelah reload, hapus; lalu v0.6: halaman Provider (rantai mock ditandai tiruan, riwayat percobaan, saringan jenis) dan saringan riwayat Antrean.
 Mesin transkripsi yang dipakai adalah worker Python sungguhan dalam mode --fake (tanpa model).
 
-Prasyarat: pip install playwright && playwright install chromium; ffmpeg; `npm run build` di apps/web;
-`cargo build -p genvora-core`. Jalankan: python3 tests/end-to-end/smoke.py
+Prasyarat: pip install playwright && playwright install chromium; ffmpeg; dependensi web terpasang
+(`npm install` di apps/web) dan toolchain Rust. Backend dibangun oleh skrip ini, dan apps/web/dist
+dibangun ulang otomatis bila tidak ada atau lebih lama dari sumber web.
+Variabel GENVORA_* warisan dari terminal sengaja dibuang agar konfigurasi pribadi tidak mengubah test.
+Opsional: GENVORA_E2E_PORT / GENVORA_E2E_FILE_PORT / GENVORA_E2E_ENGINE_PORT (port lain),
+GENVORA_E2E_CHROMIUM (path biner Chromium yang sudah ada, sebagai pengganti unduhan Playwright).
+Log backend/mesin/server file disimpan sementara dan ekornya dicetak bila test gagal.
+Jalankan: python3 tests/end-to-end/smoke.py
 """
 import os, pathlib, shutil, subprocess, sys, tempfile, time, urllib.request
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-PORT, FILE_PORT, ENGINE_PORT = 18080, 18081, 18090
+PORT = int(os.environ.get("GENVORA_E2E_PORT", "18080"))
+FILE_PORT = int(os.environ.get("GENVORA_E2E_FILE_PORT", "18081"))
+ENGINE_PORT = int(os.environ.get("GENVORA_E2E_ENGINE_PORT", "18090"))
+CHROMIUM = os.environ.get("GENVORA_E2E_CHROMIUM") or None
+# Konfigurasi GENVORA_* pribadi (provider, kata sandi, storage, ...) tidak boleh bocor ke test;
+# variabel E2E di atas sudah dibaca lebih dulu. Tiap fase memasang GENVORA_* miliknya sendiri.
+BASE_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GENVORA_")}
 BASE = f"http://127.0.0.1:{PORT}"
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="genvora-e2e-"))
-procs = []
+procs, log_paths, log_handles = [], [], []
 
 def ffmpeg(*args):
-    subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", *args], check=True, env=BASE_ENV)
+
+def ensure_web_dist():
+    """dist harus ada dan tidak lebih lama dari sumber web, kalau tidak dibangun ulang."""
+    web = ROOT / "apps/web"
+    index = web / "dist/index.html"
+    sources = [web / n for n in ("index.html", "package.json", "vite.config.ts", "tsconfig.json")]
+    sources += [f for f in (web / "src").rglob("*") if f.is_file()]
+    if index.is_file() and index.stat().st_mtime >= max(f.stat().st_mtime for f in sources if f.is_file()):
+        return
+    if not (web / "node_modules").is_dir():
+        sys.exit("apps/web/dist tidak ada/basi dan node_modules belum terpasang; jalankan `npm install` di apps/web dulu")
+    print("apps/web/dist tidak ada/basi; membangun ulang...")
+    subprocess.run(["npm", "run", "build"], cwd=web, env=BASE_ENV, check=True)
+
+def spawn(args, label, env=None):
+    """Proses latar dengan stdout+stderr ke log sementara (dicetak ekornya bila gagal)."""
+    path = tmp / f"{label}-{len(log_paths)}.log"
+    handle = open(path, "wb")
+    log_paths.append(path); log_handles.append(handle)
+    p = subprocess.Popen(args, env=BASE_ENV if env is None else env, stdout=handle, stderr=subprocess.STDOUT)
+    procs.append(p)
+    return p
+
+def wait_ready(p, url, tries, label):
+    for _ in range(tries):
+        if p.poll() is not None:
+            break
+        try:
+            urllib.request.urlopen(url, timeout=2); return p
+        except Exception: time.sleep(0.25)
+    sys.exit(f"{label} tidak siap")
 
 def start_engine(name):
-    p = subprocess.Popen([sys.executable, str(ROOT / "engines/whisper/server.py"), "--fake", "--port", str(ENGINE_PORT),
-                          "--audio-root", str(tmp / name / "audio")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    procs.append(p)
-    for _ in range(40):
-        try:
-            urllib.request.urlopen(f"http://127.0.0.1:{ENGINE_PORT}/health"); return p
-        except Exception: time.sleep(0.25)
-    sys.exit("mesin tidak siap")
+    p = spawn([sys.executable, str(ROOT / "engines/whisper/server.py"), "--fake", "--port", str(ENGINE_PORT),
+               "--audio-root", str(tmp / name / "audio")], f"engine-{name}")
+    return wait_ready(p, f"http://127.0.0.1:{ENGINE_PORT}/health", 40, "mesin")
 
 def start_server(name, **extra):
-    env = {**os.environ, "GENVORA_BIND": f"127.0.0.1:{PORT}", "GENVORA_STORAGE_DIR": str(tmp / name),
+    env = {**BASE_ENV, "GENVORA_BIND": f"127.0.0.1:{PORT}", "GENVORA_STORAGE_DIR": str(tmp / name),
            "GENVORA_WEB_DIR": str(ROOT / "apps/web/dist"), "GENVORA_ENGINE_URL": f"http://127.0.0.1:{ENGINE_PORT}", **extra}
-    p = subprocess.Popen([str(ROOT / "target/debug/genvora-core")], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    procs.append(p)
-    for _ in range(80):
-        try:
-            urllib.request.urlopen(BASE + "/api/health"); return p
-        except Exception: time.sleep(0.25)
-    sys.exit("backend tidak siap")
+    p = spawn([str(ROOT / "target/debug/genvora-core")], f"backend-{name}", env=env)
+    return wait_ready(p, BASE + "/api/health", 80, "backend")
+
+def terminate(p):
+    if p.poll() is None:
+        p.terminate()
+        try: p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill(); p.wait(timeout=5)
 
 def stop(p):
-    p.terminate(); p.wait(); procs.remove(p)
+    terminate(p)
+    if p in procs: procs.remove(p)
+
+def dump_logs():
+    for path in log_paths:
+        try: text = path.read_text(errors="replace")
+        except OSError: continue
+        if text.strip():
+            print(f"--- ekor log {path.name} ---", file=sys.stderr)
+            print("\n".join(text.splitlines()[-40:]), file=sys.stderr)
+
+def launch(p):
+    return p.chromium.launch(**({"executable_path": CHROMIUM} if CHROMIUM else {}))
 
 def cues_loaded(pg, timeout=15000):
     """Subtitle benar-benar dimuat browser dari /transcript.vtt (bukan sekadar elemen <track>)."""
@@ -59,7 +111,8 @@ def video_plays(pg, timeout=15000):
     assert not pg.evaluate("!!document.querySelector('video').error"), "elemen video melaporkan error"
 
 try:
-    subprocess.run(["cargo", "build", "-q", "-p", "genvora-core"], cwd=ROOT, check=True)
+    ensure_web_dist()
+    subprocess.run(["cargo", "build", "-q", "-p", "genvora-core"], cwd=ROOT, check=True, env=BASE_ENV)
     # --- bahan uji ---
     mp4 = tmp / "kecil.mp4"
     ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x180:rate=15:duration=2", "-f", "lavfi", "-i", "sine=duration=2",
@@ -96,12 +149,11 @@ cp '{mp4}' "$out"
     # ===== FASE A =====
     eng = start_engine("a")
     srv = start_server("a", GENVORA_ALLOW_PRIVATE_URLS="1", GENVORA_YTDLP_ENABLED="1", GENVORA_YTDLP_BIN=str(fake))
-    files = subprocess.Popen([sys.executable, "-m", "http.server", str(FILE_PORT), "--bind", "127.0.0.1", "--directory", str(tmp)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); procs.append(files)
+    files = spawn([sys.executable, "-m", "http.server", str(FILE_PORT), "--bind", "127.0.0.1", "--directory", str(tmp)], "files")
     time.sleep(0.6)
 
     with sync_playwright() as p:
-        b = p.chromium.launch(); ctx = b.new_context(); pg = ctx.new_page()
+        b = launch(p); ctx = b.new_context(); pg = ctx.new_page()
         errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
 
         # 1. saklar terjemahan/dubbing
@@ -203,7 +255,7 @@ cp '{mp4}' "$out"
     eng = start_engine("c")
     srv = start_server("c", GENVORA_TRANSLATION_PROVIDER="mock")
     with sync_playwright() as p:
-        b = p.chromium.launch(); pg = b.new_page()
+        b = launch(p); pg = b.new_page()
         errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
         pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
@@ -269,7 +321,7 @@ cp '{mp4}' "$out"
     stop(srv)
     srv = start_server("c", GENVORA_TRANSLATION_PROVIDER="mock")
     with sync_playwright() as p:
-        b = p.chromium.launch(); pg = b.new_page()
+        b = launch(p); pg = b.new_page()
         pg.goto(BASE + f"/watch/{vid}"); pg.wait_for_selector("#tr-target")
         assert pg.locator("#tr-target").input_value() == "en", "override harus bertahan setelah restart"
         pg.select_option("#tr-target", "__follow__"); pg.wait_for_timeout(500)
@@ -284,7 +336,7 @@ cp '{mp4}' "$out"
     eng = start_engine("d")
     srv = start_server("d", GENVORA_TRANSLATION_PROVIDER="mock", GENVORA_TTS_PROVIDER="mock")
     with sync_playwright() as p:
-        b = p.chromium.launch(); pg = b.new_page()
+        b = launch(p); pg = b.new_page()
         errors = []; pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
         pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
@@ -372,7 +424,7 @@ cp '{mp4}' "$out"
     eng = start_engine("b")
     srv = start_server("b", GENVORA_PASSWORD="kata-sandi-kuat")
     with sync_playwright() as p:
-        b = p.chromium.launch(); pg = b.new_page()
+        b = launch(p); pg = b.new_page()
         pg.goto(BASE + "/"); pg.wait_for_selector("input[type=password]")
         assert pg.locator(".rail").count() == 0, "aplikasi tidak boleh tampil sebelum login"
         pg.fill("#pw", "salah-salah"); pg.click("button:has-text('Masuk')")
@@ -393,7 +445,14 @@ cp '{mp4}' "$out"
         b.close()
     stop(srv); stop(eng)
     print("E2E OK")
+except BaseException:
+    for pr in list(procs):
+        terminate(pr)
+    dump_logs()
+    raise
 finally:
-    for pr in procs:
-        pr.terminate()
+    for pr in list(procs):
+        terminate(pr)
+    for h in log_handles:
+        h.close()
     shutil.rmtree(tmp, ignore_errors=True)

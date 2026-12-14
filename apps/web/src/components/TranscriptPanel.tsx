@@ -1,4 +1,4 @@
-import { RefObject, useEffect, useRef, useState } from 'react';
+import { RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useJobs } from '../hooks/useJobs';
 import { progressLabel } from '../lib/jobs';
 import { activeSegmentIndex, formatTimecode, originalSubtitleVisible, seekTime } from '../lib/transcript';
@@ -20,7 +20,12 @@ interface Props {
 
 export function TranscriptPanel({ rec, videoRef, time, onChanged, subtitleMode, translation }: Props) {
   const { jobFor, transcribe, cancel, retry } = useJobs();
-  const trById = new Map((translation?.segments ?? []).filter((x) => x.status === 'ok' && x.translation).map((x) => [x.id, x.translation as string]));
+  // timeupdate video me-render ulang panel beberapa kali per detik; peta dan daftar
+  // segmen di bawah hanya dibangun ulang bila isinya atau segmen aktif berubah.
+  const trById = useMemo(
+    () => new Map((translation?.segments ?? []).filter((x) => x.status === 'ok' && x.translation).map((x) => [x.id, x.translation as string])),
+    [translation],
+  );
   const [engine, setEngine] = useState<TranscriptionStatus | null>(null);
   const [transcript, setTranscript] = useState<Transcript | null>(null);
   const [language, setLanguage] = useState('auto');
@@ -49,10 +54,32 @@ export function TranscriptPanel({ rec, videoRef, time, onChanged, subtitleMode, 
   }, [idx]);
 
   const act = (fn: () => Promise<unknown>) => fn().then(() => setError(null)).catch((e: Error) => setError(e.message));
-  const seek = (t: number) => {
-    const v = videoRef.current;
-    if (v) v.currentTime = seekTime(t);
-  };
+  const seek = useCallback(
+    (t: number) => {
+      const v = videoRef.current;
+      if (v) v.currentTime = seekTime(t);
+    },
+    [videoRef],
+  );
+  const segmentList = useMemo(
+    () =>
+      transcript && transcript.segments.length > 0 ? (
+        <ol className="tp-list" ref={listRef} aria-label="Transkrip">
+          {transcript.segments.map((s, i) => (
+            <li key={s.id} data-active={i === idx}>
+              <button onClick={() => seek(s.start)} aria-label={`Lompat ke ${formatTimecode(s.start)}`}>
+                <time>{formatTimecode(s.start)}</time>
+                <span>
+                  {s.text}
+                  {trById.has(s.id) && <em className="tr-line">{trById.get(s.id)}</em>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      ) : null,
+    [transcript, trById, idx, seek],
+  );
 
   let body;
   if (rec.transcript) {
@@ -89,21 +116,7 @@ export function TranscriptPanel({ rec, videoRef, time, onChanged, subtitleMode, 
           <p className="muted">Subtitle di video sedang tidak ditampilkan karena mode subtitle di Pengaturan adalah “{subtitleMode === 'off' ? 'tanpa subtitle' : 'terjemahan saja'}”.</p>
         )}
         {rec.transcript.segment_count === 0 && <p className="muted">Tidak ada ucapan yang terdeteksi.</p>}
-        {transcript && transcript.segments.length > 0 && (
-          <ol className="tp-list" ref={listRef} aria-label="Transkrip">
-            {transcript.segments.map((s, i) => (
-              <li key={s.id} data-active={i === idx}>
-                <button onClick={() => seek(s.start)} aria-label={`Lompat ke ${formatTimecode(s.start)}`}>
-                  <time>{formatTimecode(s.start)}</time>
-                  <span>
-                    {s.text}
-                    {trById.has(s.id) && <em className="tr-line">{trById.get(s.id)}</em>}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ol>
-        )}
+        {segmentList}
       </>
     );
   } else if (busy && job) {

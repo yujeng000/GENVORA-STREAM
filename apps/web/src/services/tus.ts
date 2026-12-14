@@ -22,6 +22,15 @@ export function backoffMs(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 8000);
 }
 
+/**
+ * Satu-satunya bentuk URL upload yang diterbitkan backend: /api/tus/<uuid>.
+ * Nilai resume dari localStorage dan header Location sama-sama divalidasi dengan ini,
+ * agar nilai yang diubah/asing tidak membuat browser mengirim file (dengan kredensial)
+ * ke alamat lain.
+ */
+const TUS_URL_RE = /^\/api\/tus\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isTusUploadUrl = (url: string | null | undefined): url is string => typeof url === 'string' && TUS_URL_RE.test(url);
+
 export const fingerprint = (f: File): string => `gv-tus:${f.name}:${f.size}:${f.lastModified}`;
 
 const storage = {
@@ -113,6 +122,10 @@ export async function tusUpload(file: File, opts: TusOptions): Promise<string> {
   const chunk = opts.chunkSize ?? DEFAULT_CHUNK;
   const key = fingerprint(file);
   let url = storage.get(key);
+  if (url && !isTusUploadUrl(url)) {
+    storage.del(key); // nilai resume asing/rusak: mulai upload baru, jangan pernah diikuti
+    url = null;
+  }
   let offset = 0;
 
   if (url) {
@@ -147,7 +160,7 @@ export async function tusUpload(file: File, opts: TusOptions): Promise<string> {
     if (res.status === 401) notifyUnauthorized();
     if (res.status !== 201) throw await errorFrom(res);
     url = res.headers.get('Location');
-    if (!url) throw new ApiError('Server tidak mengirim lokasi upload.', 0);
+    if (!isTusUploadUrl(url)) throw new ApiError('Server tidak mengirim lokasi upload yang sah.', 0);
     storage.set(key, url);
     offset = 0;
   }

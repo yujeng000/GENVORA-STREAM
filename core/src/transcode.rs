@@ -48,7 +48,7 @@ pub fn plan(info: &MediaInfo) -> Plan {
 
 pub fn ffmpeg_args(input: &Path, output: &Path, plan: &Plan) -> Vec<String> {
     let s = |p: &Path| p.to_string_lossy().to_string();
-    let mut a: Vec<String> = ["-nostdin", "-v", "error", "-y", "-i"].iter().map(|x| x.to_string()).collect();
+    let mut a: Vec<String> = ["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-i"].iter().map(|x| x.to_string()).collect();
     a.push(s(input));
     a.extend(["-map", "0:v:0"].map(String::from));
     if plan.has_audio {
@@ -200,6 +200,7 @@ mod tests {
         let a = ffmpeg_args(Path::new("/in/original.mkv"), Path::new("/out/playback.tmp.mp4"), &plan(&info("hevc", None, &["ac3"])));
         let joined = a.join(" ");
         assert!(joined.contains("-c:v libx264") && joined.contains("-c:a aac"));
+        assert!(joined.contains("-protocol_whitelist file -i"), "hanya berkas lokal: {joined}");
         assert!(joined.contains("-f mp4") && joined.ends_with("/out/playback.tmp.mp4"));
         assert_eq!(a.iter().position(|x| x == "-i").map(|i| a[i + 1].as_str()), Some("/in/original.mkv"));
     }

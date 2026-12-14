@@ -17,6 +17,11 @@ use tokio_stream::StreamExt;
 use uuid::Uuid;
 
 const TUS_VERSION: &str = "1.0.0";
+/// Sesi unggahan belum selesai terbanyak. Sesi selesai tidak dihitung (HEAD-nya
+/// masih berguna setelah reload); sisa lama dibersihkan berkala oleh storage.
+const MAX_ACTIVE_SESSIONS: usize = 32;
+/// Pembuatan sesi diserialkan agar hitung-lalu-tulis batas di atas tidak balapan.
+static CREATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const OFFSET_CT: &str = "application/offset+octet-stream";
 const H_OFFSET: HeaderName = HeaderName::from_static("upload-offset");
 const H_LENGTH: HeaderName = HeaderName::from_static("upload-length");
@@ -82,6 +87,23 @@ pub async fn options(State(st): State<SharedState>) -> Response {
     r
 }
 
+async fn active_sessions(st: &SharedState) -> usize {
+    let Ok(mut rd) = tokio::fs::read_dir(st.storage.tus_dir()).await else { return 0 };
+    let mut n = 0;
+    while let Ok(Some(e)) = rd.next_entry().await {
+        if e.path().extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        // Berkas info kita sendiri dan kecil; yang tidak terbaca tidak menahan slot.
+        if let Ok(raw) = tokio::fs::read(e.path()).await {
+            if serde_json::from_slice::<TusInfo>(&raw).map(|i| i.media_id.is_none()).unwrap_or(false) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 pub async fn create(State(st): State<SharedState>, headers: HeaderMap) -> Result<Response, ApiError> {
     check_version(&headers)?;
     let length = header_u64(&headers, &H_LENGTH).ok_or_else(|| ApiError::BadRequest("Upload-Length wajib ada".into()))?;
@@ -92,6 +114,10 @@ pub async fn create(State(st): State<SharedState>, headers: HeaderMap) -> Result
         return Err(ApiError::TooLarge(st.config.max_upload_bytes));
     }
     let name = headers.get(&H_METADATA).and_then(|v| v.to_str().ok()).and_then(metadata_filename).unwrap_or_else(|| "video".into());
+    let _create = CREATE_LOCK.lock().await;
+    if active_sessions(&st).await >= MAX_ACTIVE_SESSIONS {
+        return Err(ApiError::TooManyRequests("Terlalu banyak unggahan belum selesai; selesaikan atau batalkan salah satu dulu.".into()));
+    }
     let id = Uuid::new_v4();
     let info = TusInfo { length, display_name: upload::sanitize_display_name(&name), media_id: None };
     tokio::fs::write(st.storage.tus_part(id), b"").await?;

@@ -84,11 +84,6 @@ impl LocalTts {
         })
     }
 
-    /// Hapus API key dari pesan yang berasal dari worker sebelum ditampilkan/dicatat.
-    fn scrub(&self, msg: &str) -> String {
-        crate::providers::scrub(msg, self.api_key.as_ref(), &[])
-    }
-
     async fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, String, Vec<u8>), TtsError> {
         let payload = body.map(|b| b.to_string()).unwrap_or_default();
         let auth = self.api_key.as_ref().map(|k| format!("Authorization: Bearer {}\r\n", k.expose())).unwrap_or_default();
@@ -144,14 +139,12 @@ impl TtsProvider for LocalTts {
                 200 => {}
                 429 => return Err(TtsError::Unavailable("batas permintaan worker tercapai".into())),
                 500..=599 => return Err(TtsError::Unavailable(format!("worker TTS error ({status})"))),
-                _ => {
-                    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                    let msg = v["error"].as_str().map(str::to_string).unwrap_or_else(|| String::from_utf8_lossy(&bytes).trim().to_string());
-                    return Err(TtsError::Rejected(self.scrub(if msg.is_empty() { "permintaan ditolak" } else { &msg })));
-                }
+                // Detail worker dibuang: dapat menggemakan teks segmen atau API key,
+                // termasuk sebagian, sehingga pembersihan exact-match tidak cukup.
+                _ => return Err(TtsError::Rejected(format!("permintaan ditolak worker ({status})"))),
             }
             let ct = header_value(&head, "content-type").unwrap_or("");
-            let (extension, media_type) = audio_kind(ct).ok_or_else(|| TtsError::Invalid(format!("Content-Type audio tidak didukung: {:?}", self.scrub(ct))))?;
+            let (extension, media_type) = audio_kind(ct).ok_or_else(|| TtsError::Invalid("Content-Type audio tidak didukung".into()))?;
             Ok(SynthesizedAudio { bytes, extension: extension.into(), media_type: media_type.into() })
         })
     }
@@ -192,8 +185,7 @@ mod tests {
         cfg.api_key = Some(Secret::new("S3CRET-TTS"));
         let p = LocalTts::new(&cfg).unwrap();
         assert_eq!(p.info().kind, ProviderKind::Remote);
-        assert_eq!(p.scrub("bad key S3CRET-TTS!"), "bad key ***!");
-        assert!(!p.scrub(&format!("{}S3CRET-TTS", "x".repeat(196))).contains("S3CR"), "key di batas potong tidak bocor sebagian");
+        // detail error worker dibuang di synthesize(); scrub engine diuji di providers
         assert!(!format!("{cfg:?}").contains("S3CRET-TTS"), "Debug config tidak boleh membocorkan key");
         let local = TtsConfig { provider: Some("local".into()), url: Some("http://127.0.0.1:8770".into()), ..Default::default() };
         assert_eq!(LocalTts::new(&local).unwrap().info().kind, ProviderKind::Local);

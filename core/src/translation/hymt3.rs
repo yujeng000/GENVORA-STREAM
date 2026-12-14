@@ -62,7 +62,8 @@ impl TranslationProvider for HyMt3 {
                 let (status, bytes) = self.http.request("POST", "/v1/chat/completions", Some(&self.request_body(target, t))).await?;
                 let v: Value = serde_json::from_slice(&bytes).map_err(|_| ProviderError::Invalid("respons bukan JSON".into()))?;
                 if status != 200 {
-                    return Err(status_error(status, v["error"]["message"].as_str().unwrap_or("")));
+                    // detail server dibuang (dapat menggemakan teks segmen)
+                    return Err(status_error(status, ""));
                 }
                 let text = v["choices"][0]["message"]["content"].as_str().ok_or_else(|| ProviderError::Invalid("choices[0].message.content tidak ada".into()))?;
                 let cleaned = llm::clean_output(text);
@@ -133,5 +134,20 @@ mod tests {
         c.allow_remote = true;
         assert_eq!(HyMt3::new(&c).unwrap().info().kind, ProviderKind::Remote);
         assert_eq!(HyMt3::new(&TranslationConfig::default()).unwrap().info().kind, ProviderKind::Local);
+    }
+
+    #[tokio::test]
+    async fn provider_error_detail_is_dropped_not_truncated() {
+        // Server menggemakan segmen panjang melewati batas potong lama (200):
+        // tidak satu pun bagiannya boleh muncul di galat.
+        let addr = fake_server(|req| {
+            let echo: String = req.chars().take(600).collect();
+            (400, serde_json::json!({"error": {"message": echo}}).to_string())
+        })
+        .await;
+        let p = HyMt3::new(&cfg(&addr)).unwrap();
+        let t = vec![format!("{}TEKS-RAHASIA-SEGMEN", "x".repeat(250))];
+        let err = p.translate(TranslateRequest { texts: &t, source: "auto", target: "id" }).await.unwrap_err().to_string();
+        assert!(!err.contains("TEKS-RAHASIA") && !err.contains("xxxx"), "{err}");
     }
 }

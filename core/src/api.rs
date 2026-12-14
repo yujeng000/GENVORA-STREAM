@@ -12,7 +12,7 @@ use crate::{
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Path, Request, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware,
     response::{sse::{Event, KeepAlive, Sse}, IntoResponse, Response},
     routing::{any, get, post},
@@ -21,7 +21,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use serde_json::json;
-use std::convert::Infallible;
+use std::{convert::Infallible, net::IpAddr, time::{Duration, Instant}};
 use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
 use tower::ServiceExt;
 use tower_http::{
@@ -96,10 +96,13 @@ pub fn router(state: SharedState) -> Router {
         app = app.fallback_service(ServeDir::new(dir).fallback(index));
     }
 
-    // Urutan: auth paling dalam, CORS di luarnya (preflight dijawab sebelum auth), lalu trace.
+    // Urutan: auth paling dalam, CORS di luarnya (preflight dijawab sebelum auth),
+    // lalu Host/Origin (sebelum CORS menjawab apa pun), header keamanan, dan trace.
     app.layer(middleware::from_fn_with_state(state.clone(), auth::require_auth))
         .layer(cors)
         .layer(middleware::from_fn_with_state(state.clone(), tus_capabilities))
+        .layer(middleware::from_fn_with_state(state.clone(), require_trusted_host))
+        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -111,6 +114,195 @@ async fn tus_capabilities(State(st): State<SharedState>, req: Request, next: mid
         return tus::options(State(st)).await;
     }
     next.run(req).await
+}
+
+// ---------- kepercayaan Host/Origin & header keamanan (v0.7) ----------
+
+/// Otoritas `host[:port]` ternormalisasi (huruf kecil, IP kanonis, titik akhir dibuang).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Authority {
+    host: String,
+    port: Option<u16>,
+}
+
+fn parse_port(raw: &str) -> Option<u16> {
+    raw.parse::<u16>().ok().filter(|p| *p != 0)
+}
+
+fn normalize_host(raw: &str) -> Option<String> {
+    let h = raw.strip_suffix('.').unwrap_or(raw).to_ascii_lowercase();
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return Some(ip.to_string());
+    }
+    // Nama host ASCII biasa (browser mengirim punycode); bentuk IP aneh seperti
+    // `127.1` atau `0x7f000001` tinggal nama asing dan tidak pernah jadi loopback.
+    if h.is_empty() || h.len() > 253 || h.split('.').any(|l| l.is_empty() || l.len() > 63 || !l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')) {
+        return None;
+    }
+    Some(h)
+}
+
+/// Mengurai `host`, `host:port`, `[ipv6]:port`, atau IP polos. `None` bila tidak valid.
+pub(crate) fn parse_authority(raw: &str) -> Option<Authority> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || "/@#?\\%".contains(c)) {
+        return None;
+    }
+    if let Ok(ip) = raw.parse::<IpAddr>() {
+        return Some(Authority { host: ip.to_string(), port: None });
+    }
+    if let Some(rest) = raw.strip_prefix('[') {
+        let (ip, after) = rest.split_once(']')?;
+        let ip: std::net::Ipv6Addr = ip.parse().ok()?;
+        let port = match after {
+            "" => None,
+            a => Some(parse_port(a.strip_prefix(':')?)?),
+        };
+        return Some(Authority { host: ip.to_string(), port });
+    }
+    let (host, port) = match raw.split_once(':') {
+        Some((h, p)) => (h, Some(parse_port(p)?)),
+        None => (raw, None),
+    };
+    Some(Authority { host: normalize_host(host)?, port })
+}
+
+struct Origin {
+    scheme: String,
+    authority: Authority,
+}
+
+impl Origin {
+    fn default_port(&self) -> u16 {
+        if self.scheme == "https" { 443 } else { 80 }
+    }
+    fn effective_port(&self) -> u16 {
+        self.authority.port.unwrap_or_else(|| self.default_port())
+    }
+}
+
+/// Origin browser persis `skema://host[:port]` (garis miring akhir ditoleransi
+/// untuk konfigurasi); `null`, path, dan skema lain ditolak.
+fn parse_origin(raw: &str) -> Option<Origin> {
+    let (scheme, rest) = raw.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    Some(Origin { scheme, authority: parse_authority(rest.strip_suffix('/').unwrap_or(rest))? })
+}
+
+/// Entri tanpa port cocok dengan port apa pun; entri berport harus persis.
+fn authority_matches(entry: &Authority, req: &Authority) -> bool {
+    entry.host == req.host && entry.port.map_or(true, |p| req.port == Some(p))
+}
+
+fn host_allowed(cfg: &crate::config::Config, host: &Authority) -> bool {
+    if host.host == "localhost" || host.host.parse::<IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false) {
+        return true;
+    }
+    // Bind tak tentu (0.0.0.0/::) sengaja tidak memberi izin: nama/IP publiknya
+    // harus dinyatakan operator lewat GENVORA_ALLOWED_HOSTS atau origin CORS.
+    if !cfg.bind.ip().is_unspecified() && host.host == cfg.bind.ip().to_string() {
+        return true;
+    }
+    cfg.allowed_hosts.iter().filter_map(|h| parse_authority(h)).any(|e| authority_matches(&e, host))
+        || cfg.cors_origins.iter().filter_map(|o| parse_origin(o)).any(|o| authority_matches(&o.authority, host))
+}
+
+/// `None` terluar = header ganda/bukan teks (tolak); `Some(None)` = tidak ada.
+fn single_header<'a>(headers: &'a HeaderMap, name: &header::HeaderName) -> Option<Option<&'a str>> {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (None, _) => Some(None),
+        (Some(v), None) => v.to_str().ok().map(Some),
+        _ => None,
+    }
+}
+
+fn forbidden(message: &str) -> Response {
+    (StatusCode::FORBIDDEN, Json(json!({ "error": { "code": "forbidden", "message": message } }))).into_response()
+}
+
+/// Penangkal DNS rebinding dan CSRF lintas situs.
+///
+/// `Host` yang ADA harus loopback/localhost, host bind, host origin CORS, atau
+/// `GENVORA_ALLOWED_HOSTS`; nama asing (inti rebinding) ditolak 403 untuk semua
+/// metode. `Host` yang TIDAK ADA dibiarkan: browser selalu mengirimnya, yang
+/// tidak mengirim hanyalah klien non-browser/test dalam proses. Otoritas URI
+/// (HTTP/2) dipakai bila header tidak ada.
+///
+/// Permintaan `/api` yang mengubah keadaan dengan `Origin` harus se-host
+/// dengan `Host`-nya atau origin CORS terkonfigurasi persis. Ini mempertahankan
+/// same-origin biasa, proxy Vite (`changeOrigin: false`, Host dan Origin sama
+/// `localhost:5173`), dan akses langsung dari origin dev terkonfigurasi.
+/// Reverse proxy harus meneruskan Host asli, atau origin publiknya dimasukkan
+/// ke `GENVORA_CORS_ORIGINS`. Tanpa Origin (curl, test) tidak ada yang diperiksa;
+/// GET lintas origin tetap diatur CORS seperti sebelumnya.
+async fn require_trusted_host(State(st): State<SharedState>, req: Request, next: middleware::Next) -> Response {
+    let Some(host_raw) = single_header(req.headers(), &header::HOST) else {
+        return forbidden("Header Host tidak valid.");
+    };
+    let host_raw = host_raw.or_else(|| req.uri().authority().map(|a| a.as_str()));
+    let host = match host_raw {
+        Some(raw) => match parse_authority(raw) {
+            Some(a) if host_allowed(&st.config, &a) => Some(a),
+            _ => return forbidden("Host tidak diizinkan. Untuk nama publik di balik reverse proxy, isi GENVORA_ALLOWED_HOSTS."),
+        },
+        None => None,
+    };
+    let path = req.uri().path();
+    let state_changing = (path == "/api" || path.starts_with("/api/")) && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if state_changing {
+        let Some(origin_raw) = single_header(req.headers(), &header::ORIGIN) else {
+            return forbidden("Header Origin tidak valid.");
+        };
+        if let Some(raw) = origin_raw {
+            let Some(origin) = parse_origin(raw) else {
+                return forbidden("Origin tidak diizinkan untuk permintaan ini.");
+            };
+            let same_host = host.as_ref().map_or(false, |h| h.host == origin.authority.host && h.port.unwrap_or_else(|| origin.default_port()) == origin.effective_port());
+            let cors = st.config.cors_origins.iter().filter_map(|o| parse_origin(o)).any(|o| {
+                o.scheme == origin.scheme && o.authority.host == origin.authority.host && o.effective_port() == origin.effective_port()
+            });
+            if !same_host && !cors {
+                return forbidden("Origin tidak diizinkan untuk permintaan ini.");
+            }
+        }
+    }
+    next.run(req).await
+}
+
+/// CSP halaman SPA. Sengaja cukup longgar untuk fitur yang ada: gaya inline
+/// React, media/HLS eksternal langsung maupun relay (`http:`/`https:`/`blob:`),
+/// dan worker blob hls.js. Skrip tetap hanya dari server ini.
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+                   font-src 'self' data:; media-src 'self' blob: http: https:; connect-src 'self' http: https:; \
+                   worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
+/// Header keamanan untuk semua respons (termasuk 403 dan preflight), CSP khusus
+/// HTML, dan cache statis: aset Vite ber-hash abadi, index selalu divalidasi.
+async fn security_headers(State(st): State<SharedState>, req: Request, next: middleware::Next) -> Response {
+    let (method, path) = (req.method().clone(), req.uri().path().to_string());
+    let mut res = next.run(req).await;
+    let status = res.status();
+    let html = res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map_or(false, |v| v.starts_with("text/html"));
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    if html {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    }
+    if st.config.web_dir.is_some() && matches!(method, Method::GET | Method::HEAD) && (status.is_success() || status == StatusCode::NOT_MODIFIED) {
+        // HTML lebih dulu: fallback SPA juga menjawab aset yang hilang dengan index.
+        if html || path == "/" || path.ends_with(".html") {
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        } else if path.starts_with("/assets/") {
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+        }
+    }
+    res
 }
 
 fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
@@ -151,11 +343,12 @@ impl IntoResponseLossy for Result<Response, ApiError> {
 // ---------- health & settings ----------
 
 async fn health(State(st): State<SharedState>) -> Json<serde_json::Value> {
+    let (ffprobe, ffmpeg) = tool_availability(&st).await;
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
-        "ffprobe": media::ffprobe_available().await,
-        "ffmpeg": media::tool_available("ffmpeg").await,
+        "ffprobe": ffprobe,
+        "ffmpeg": ffmpeg,
         "max_upload_bytes": st.config.max_upload_bytes,
         "features": {
             "ytdlp": st.config.ytdlp_enabled,
@@ -165,6 +358,22 @@ async fn health(State(st): State<SharedState>) -> Json<serde_json::Value> {
             "transcription": transcription_status(&st).await,
         },
     }))
+}
+
+/// Ketersediaan ffprobe/ffmpeg, di-cache 60 detik seperti yt-dlp: health yang
+/// sering dipanggil tidak lagi menjalankan dua proses tiap kali. Kunci async
+/// dipegang selama pemeriksaan agar panggilan bersamaan tidak beramai-ramai;
+/// `media::binary_runs` sendiri berbatas waktu dengan stdin null.
+async fn tool_availability(st: &SharedState) -> (bool, bool) {
+    let mut cache = st.tool_probe.lock().await;
+    if let Some((at, ffprobe, ffmpeg)) = *cache {
+        if at.elapsed() < Duration::from_secs(60) {
+            return (ffprobe, ffmpeg);
+        }
+    }
+    let (ffprobe, ffmpeg) = tokio::join!(media::ffprobe_available(), media::tool_available("ffmpeg"));
+    *cache = Some((Instant::now(), ffprobe, ffmpeg));
+    (ffprobe, ffmpeg)
 }
 
 /// Apakah yt-dlp terpasang (hanya dicek bila fitur diaktifkan; hasil di-cache 60 detik).
@@ -239,7 +448,7 @@ async fn resolve_source(State(st): State<SharedState>, Json(req): Json<UrlReq>) 
         return Err(ApiError::Disabled("Ekstraksi yt-dlp tidak diaktifkan (set GENVORA_YTDLP_ENABLED=1).".into()));
     }
     let checked = url_guard::check(&req.url, st.config.allow_private_urls).await.map_err(|e| ApiError::BadRequest(e.message().to_string()))?;
-    let resolved = sources::resolve_ytdlp(&st.config.ytdlp_bin, &checked.normalized).await.map_err(ApiError::Unsupported)?;
+    let resolved = sources::resolve_ytdlp_checked(&st.config.ytdlp_bin, &checked.normalized, st.config.allow_private_urls).await.map_err(ApiError::Unsupported)?;
     Ok(Json(resolved))
 }
 
@@ -801,6 +1010,41 @@ mod tests {
         use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
         let (name, data) = job_event(Err(BroadcastStreamRecvError::Lagged(17))).unwrap();
         assert_eq!((name, data["skipped"].as_u64()), ("resync", Some(17)));
+    }
+
+    #[test]
+    fn authorities_and_origins_are_parsed_strictly() {
+        let a = parse_authority("LocalHost.:5173").unwrap();
+        assert_eq!((a.host.as_str(), a.port), ("localhost", Some(5173)));
+        assert_eq!(parse_authority("[0:0:0:0:0:0:0:1]:8080").unwrap().host, "::1");
+        assert_eq!(parse_authority("127.0.0.1").unwrap().port, None);
+        for bad in ["", "evil contoh.com", "contoh.com/path", "pengguna@contoh.com", "contoh.com:0", "contoh.com:bukan-port", "contoh.com:80:90", "[::1", "http://contoh.com", "%31%32%37.0.0.1"] {
+            assert!(parse_authority(bad).is_none(), "{bad:?} harus ditolak");
+        }
+        assert_eq!(parse_origin("https://Contoh.com").unwrap().effective_port(), 443);
+        assert_eq!(parse_origin("http://localhost:5173/").unwrap().effective_port(), 5173);
+        for bad in ["null", "file:///etc", "https://contoh.com/path", "contoh.com"] {
+            assert!(parse_origin(bad).is_none(), "{bad:?} harus ditolak");
+        }
+    }
+
+    #[test]
+    fn allowed_hosts_cover_loopback_bind_cors_and_operator_names_only() {
+        let mut cfg = crate::config::Config::local("./storage".into());
+        cfg.cors_origins = vec!["https://app.contoh.com:8443".into()];
+        cfg.allowed_hosts = vec!["genvora.contoh.com".into(), "192.168.1.10:8080".into()];
+        let ok = |cfg: &crate::config::Config, h: &str| host_allowed(cfg, &parse_authority(h).unwrap());
+        for h in ["localhost:5173", "127.0.0.1:8080", "127.9.9.9", "[::1]:8080", "app.contoh.com:8443", "genvora.contoh.com", "genvora.contoh.com:443", "192.168.1.10:8080"] {
+            assert!(ok(&cfg, h), "{h} harus boleh");
+        }
+        for h in ["jahat.contoh.com:8080", "127.1:8080", "0x7f000001:8080", "app.contoh.com:9999", "192.168.1.10:9999", "192.168.1.11:8080", "0.0.0.0:8080"] {
+            assert!(!ok(&cfg, h), "{h} harus ditolak");
+        }
+        // Host bind tertentu boleh; bind tak tentu tidak memberi izin sendiri.
+        cfg.bind = "192.168.1.5:8080".parse().unwrap();
+        assert!(ok(&cfg, "192.168.1.5:8080"));
+        cfg.bind = "0.0.0.0:8080".parse().unwrap();
+        assert!(!ok(&cfg, "0.0.0.0:8080") && !ok(&cfg, "192.168.1.5:8080"));
     }
 
     #[test]

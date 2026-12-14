@@ -77,7 +77,8 @@ class AdapterTest(unittest.TestCase):
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             try:
                 c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
-                c.request("POST", "/transcribe", body=json.dumps({"audio_path": wav, "language": None}))
+                c.request("POST", "/transcribe", body=json.dumps({"audio_path": wav, "language": None}),
+                          headers={"Content-Type": "application/json"})
                 lines = [json.loads(x) for x in c.getresponse().read().decode().splitlines() if x.strip()]
                 data = lines[-1]["data"]
                 self.assertEqual((lines[-1]["type"], data["engine"], data["model"], data["language"]), ("result", "faster-whisper", "tiny", "id"))

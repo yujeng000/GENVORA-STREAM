@@ -79,3 +79,58 @@ async fn no_password_means_open_access() {
     let (_, _, b) = send(&e.app, get("/api/auth/me")).await;
     assert_eq!((as_json(&b)["auth_required"].as_bool(), as_json(&b)["authenticated"].as_bool()), (Some(false), Some(true)));
 }
+
+#[tokio::test]
+async fn changing_the_password_revokes_existing_sessions() {
+    let e = env_with(|c| c.password = Some(PW.into())).await;
+    let (s, h, _) = send(&e.app, json_req("POST", "/api/auth/login", json!({"password": PW}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let cookie = cookie_of(&h);
+
+    // Storage yang sama, kata sandi baru (seperti restart setelah GENVORA_PASSWORD diganti).
+    let e2 = env_at(e.dir.clone(), |c| c.password = Some("kata-sandi-baru".into())).await;
+    let old = Request::get("/api/media").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    assert_eq!(send(&e2.app, old).await.0, StatusCode::UNAUTHORIZED, "cookie lama harus tercabut");
+    assert_eq!(send(&e2.app, json_req("POST", "/api/auth/login", json!({"password": PW}))).await.0, StatusCode::UNAUTHORIZED);
+    let (s, h, _) = send(&e2.app, json_req("POST", "/api/auth/login", json!({"password": "kata-sandi-baru"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let req = Request::get("/api/media").header(header::COOKIE, cookie_of(&h)).body(Body::empty()).unwrap();
+    assert_eq!(send(&e2.app, req).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn concurrent_logins_cannot_outrun_the_rate_limit() {
+    let e = env_with(|c| c.password = Some(PW.into())).await;
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let app = e.app.clone();
+        set.spawn(async move { send(&app, json_req("POST", "/api/auth/login", json!({"password": "salah-terus"}))).await.0 });
+    }
+    let mut codes = Vec::new();
+    while let Some(r) = set.join_next().await {
+        codes.push(r.unwrap());
+    }
+    // Reservasi atomik: persis 8 yang sempat diperiksa, sisanya 429.
+    assert_eq!(codes.iter().filter(|s| **s == StatusCode::UNAUTHORIZED).count(), 8, "{codes:?}");
+    assert_eq!(codes.iter().filter(|s| **s == StatusCode::TOO_MANY_REQUESTS).count(), 8, "{codes:?}");
+}
+
+#[tokio::test]
+async fn oversized_passwords_are_rejected_and_sessions_are_capped() {
+    let e = env_with(|c| c.password = Some(PW.into())).await;
+    for _ in 0..10 {
+        let (s, _, _) = send(&e.app, json_req("POST", "/api/auth/login", json!({"password": "x".repeat(1025)}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+    // Yang kebesaran tidak memakan kuota login, dan sesi dibatasi 32 terbaru.
+    let mut cookies = Vec::new();
+    for _ in 0..33 {
+        let (s, h, _) = send(&e.app, json_req("POST", "/api/auth/login", json!({"password": PW}))).await;
+        assert_eq!(s, StatusCode::OK);
+        cookies.push(cookie_of(&h));
+    }
+    let check = |c: &String| Request::get("/api/media").header(header::COOKIE, c).body(Body::empty()).unwrap();
+    assert_eq!(send(&e.app, check(&cookies[0])).await.0, StatusCode::UNAUTHORIZED, "sesi terlama dibuang");
+    assert_eq!(send(&e.app, check(&cookies[1])).await.0, StatusCode::OK);
+    assert_eq!(send(&e.app, check(&cookies[32])).await.0, StatusCode::OK);
+}

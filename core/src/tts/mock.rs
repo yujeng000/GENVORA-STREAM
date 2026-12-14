@@ -38,10 +38,10 @@ pub fn tone_duration_secs(text: &str) -> f64 {
     0.2 + text.chars().count() as f64 / 15.0
 }
 
-/// WAV PCM 16-bit mono dari sampel. Dipakai juga untuk hening di trek dubbing.
-pub fn pcm_wav(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
-    let data_len = (samples.len() * 2) as u32;
-    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+/// Kepala WAV PCM 16-bit mono (44 byte) untuk `data_len` byte sampel. Dipisah agar
+/// hening panjang dapat ditulis mengalir tanpa menampung seluruh sampel di memori.
+pub fn pcm_wav_header(sample_rate: u32, data_len: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(44);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + data_len).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
@@ -54,6 +54,12 @@ pub fn pcm_wav(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
     out.extend_from_slice(&16u16.to_le_bytes()); // bit per sampel
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
+    out
+}
+
+/// WAV PCM 16-bit mono dari sampel.
+pub fn pcm_wav(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
+    let mut out = pcm_wav_header(sample_rate, (samples.len() * 2) as u32);
     for s in samples {
         out.extend_from_slice(&s.to_le_bytes());
     }

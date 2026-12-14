@@ -537,14 +537,14 @@ async fn local_adapter_synthesizes_over_http_and_never_leaks_the_api_key() {
     cfg.api_key = Some(genvora_core::config::Secret::new("S3CRET-TTS"));
     let provider = genvora_core::tts::build_provider(&cfg).unwrap().unwrap();
     let err = provider.synthesize(SynthesizeRequest { text: "Halo", language: "id", voice: None }).await.unwrap_err().to_string();
-    assert!(!err.contains("S3CRET-TTS") && err.contains("***"), "{err}");
+    assert!(!err.contains("S3CRET") && !err.contains("Invalid key"), "detail worker dibuang utuh: {err}");
 }
 
 /// Menjaga kontrak v0.5: rute dan skema dubbing harus terdokumentasi di OpenAPI.
 #[test]
 fn openapi_documents_every_v05_route_and_schema() {
     let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../shared/contracts/openapi.yaml")).unwrap();
-    assert!(spec.contains("version: 0.6.0"));
+    assert!(spec.contains("version: 0.7.0"));
     for path in ["/api/media/{id}/dub", "/api/media/{id}/dubbing", "/api/media/{id}/dubbing/audio", "/api/tts"] {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");
     }

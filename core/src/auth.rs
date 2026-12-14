@@ -1,8 +1,12 @@
 //! Autentikasi kata sandi tunggal dengan sesi cookie.
 //!
 //! - Cookie `gv_session`: HttpOnly, SameSite=Strict (dan Secure bila `GENVORA_COOKIE_SECURE=1`).
-//! - Token acak 244-bit; yang disimpan di DB hanya hash SHA-256-nya.
-//! - Percobaan login gagal dibatasi (anti brute force).
+//! - Token acak 244-bit; yang disimpan di DB hanya hash SHA-256-nya, dicampur
+//!   hash kata sandi saat ini sehingga mengganti kata sandi langsung mencabut
+//!   semua sesi lama (token acaknya sendiri yang menjaga hash DB tidak bisa
+//!   dipakai menebak kata sandi secara luring). Tanpa migrasi: sesi dari
+//!   versi sebelum pengikatan ini tidak cocok lagi dan harus login ulang.
+//! - Percobaan login dibatasi dengan reservasi atomik (anti brute force).
 //! Cookie dipakai (bukan header) agar `<video>` dan `EventSource` ikut terautentikasi.
 use crate::{db::now_secs, error::ApiError, SharedState};
 use axum::{
@@ -25,12 +29,19 @@ use uuid::Uuid;
 const COOKIE: &str = "gv_session";
 const MAX_FAILS: usize = 8;
 const FAIL_WINDOW: Duration = Duration::from_secs(600);
+/// Batas panjang kata sandi (konfigurasi dan login); jauh di atas kata sandi wajar.
+pub const MAX_PASSWORD_BYTES: usize = 1024;
+/// Sesi terbanyak untuk satu pengguna; yang terlama dibuang saat login.
+const MAX_SESSIONS: i64 = 32;
+/// Umur sesi terpanjang (30 hari), apa pun konfigurasi yang diberikan.
+const MAX_TTL_SECS: u64 = 30 * 24 * 3600;
 
 pub struct Auth {
     password_hash: Option<[u8; 32]>,
     secure: bool,
     ttl: u64,
-    failures: Mutex<VecDeque<Instant>>,
+    /// Reservasi percobaan login dalam jendela berjalan (gagal maupun sedang berjalan).
+    attempts: Mutex<VecDeque<Instant>>,
 }
 
 fn sha256(input: &[u8]) -> [u8; 32] {
@@ -48,26 +59,43 @@ fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
 
 impl Auth {
     pub fn new(password: Option<&str>, secure: bool, ttl: u64) -> Self {
-        Self { password_hash: password.map(|p| sha256(p.as_bytes())), secure, ttl, failures: Mutex::new(VecDeque::new()) }
+        Self { password_hash: password.map(|p| sha256(p.as_bytes())), secure, ttl: ttl.min(MAX_TTL_SECS), attempts: Mutex::new(VecDeque::new()) }
     }
 
     pub fn required(&self) -> bool {
         self.password_hash.is_some()
     }
 
-    fn check_rate_limit(&self) -> Result<(), ApiError> {
-        let mut f = self.failures.lock().unwrap_or_else(|p| p.into_inner());
+    /// Mereservasi satu percobaan login di bawah kunci yang sama dengan
+    /// pemeriksaannya, SEBELUM kata sandi diperiksa. Permintaan bersamaan
+    /// karena itu tidak bisa lolos beramai-ramai melewati batas; reservasi
+    /// percobaan yang gagal (atau error di tengah) tetap terhitung.
+    fn reserve_attempt(&self) -> Result<(), ApiError> {
+        let mut f = self.attempts.lock().unwrap_or_else(|p| p.into_inner());
         while f.front().map(|t| t.elapsed() > FAIL_WINDOW).unwrap_or(false) {
             f.pop_front();
         }
         if f.len() >= MAX_FAILS {
             return Err(ApiError::TooManyRequests("Terlalu banyak percobaan gagal. Coba lagi beberapa menit lagi.".into()));
         }
+        f.push_back(Instant::now());
         Ok(())
     }
 
-    fn record_failure(&self) {
-        self.failures.lock().unwrap_or_else(|p| p.into_inner()).push_back(Instant::now());
+    /// Hash sesi yang disimpan: token dicampur hash kata sandi saat ini, jadi
+    /// kata sandi baru membuat semua cookie lama tidak ditemukan lagi.
+    fn session_hash(&self, token: &str) -> String {
+        match &self.password_hash {
+            Some(h) => {
+                let mut d = Sha256::new();
+                d.update(b"genvora-session-v1\0");
+                d.update(h);
+                d.update(b"\0");
+                d.update(token.as_bytes());
+                hex(d.finalize().as_slice())
+            }
+            None => hex(&sha256(token.as_bytes())),
+        }
     }
 
     fn password_ok(&self, input: &str) -> bool {
@@ -89,7 +117,7 @@ fn token_from(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn session_valid(st: &SharedState, token: &str) -> bool {
-    let h = hex(&sha256(token.as_bytes()));
+    let h = st.auth.session_hash(token);
     let now = now_secs() as i64;
     st.db
         .call(move |c| c.query_row("SELECT COUNT(*) FROM sessions WHERE token_hash=?1 AND expires_at>?2", rusqlite::params![h, now], |r| r.get::<_, i64>(0)))
@@ -123,20 +151,28 @@ pub async fn login(State(st): State<SharedState>, Json(req): Json<LoginReq>) -> 
     if !st.auth.required() {
         return Ok(Json(json!({ "auth_required": false, "authenticated": true })).into_response());
     }
-    st.auth.check_rate_limit()?;
+    if req.password.len() > MAX_PASSWORD_BYTES {
+        return Err(ApiError::BadRequest("Kata sandi terlalu panjang".into()));
+    }
+    st.auth.reserve_attempt()?;
     if !st.auth.password_ok(&req.password) {
-        st.auth.record_failure();
         return Err(ApiError::Unauthorized);
     }
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let (h, now, exp) = (hex(&sha256(token.as_bytes())), now_secs() as i64, (now_secs() + st.auth.ttl) as i64);
+    let (h, now, exp) = (st.auth.session_hash(&token), now_secs() as i64, now_secs().saturating_add(st.auth.ttl) as i64);
     st.db
         .call(move |c| {
             c.execute("DELETE FROM sessions WHERE expires_at<=?1", [now])?;
-            c.execute("INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?1, ?2, ?3)", rusqlite::params![h, now, exp])
+            c.execute("INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?1, ?2, ?3)", rusqlite::params![h, now, exp])?;
+            // Batasi jumlah sesi: simpan yang terbaru saja (rowid memecah detik yang sama).
+            c.execute(
+                "DELETE FROM sessions WHERE token_hash NOT IN \
+                 (SELECT token_hash FROM sessions ORDER BY created_at DESC, rowid DESC LIMIT ?1)",
+                [MAX_SESSIONS],
+            )
         })
         .await?;
-    st.auth.failures.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    st.auth.attempts.lock().unwrap_or_else(|p| p.into_inner()).clear();
     let mut res = Json(json!({ "auth_required": true, "authenticated": true })).into_response();
     res.headers_mut().insert(header::SET_COOKIE, st.auth.set_cookie(&token, st.auth.ttl));
     Ok(res)
@@ -144,7 +180,7 @@ pub async fn login(State(st): State<SharedState>, Json(req): Json<LoginReq>) -> 
 
 pub async fn logout(State(st): State<SharedState>, headers: HeaderMap) -> Result<Response, ApiError> {
     if let Some(t) = token_from(&headers) {
-        let h = hex(&sha256(t.as_bytes()));
+        let h = st.auth.session_hash(&t);
         st.db.call(move |c| c.execute("DELETE FROM sessions WHERE token_hash=?1", [h])).await?;
     }
     let mut res = StatusCode::NO_CONTENT.into_response();
@@ -186,12 +222,23 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_blocks_after_max_failures() {
+    fn rate_limit_reservations_block_after_max_attempts() {
         let a = Auth::new(Some("password-benar"), false, 60);
+        // Reservasi itu sendiri yang mengisi kuota: tanpa mencatat kegagalan
+        // terpisah pun percobaan bersamaan tidak bisa melewati batas.
         for _ in 0..MAX_FAILS {
-            assert!(a.check_rate_limit().is_ok());
-            a.record_failure();
+            assert!(a.reserve_attempt().is_ok());
         }
-        assert!(matches!(a.check_rate_limit(), Err(ApiError::TooManyRequests(_))));
+        assert!(matches!(a.reserve_attempt(), Err(ApiError::TooManyRequests(_))));
+    }
+
+    #[test]
+    fn sessions_are_bound_to_the_current_password_and_ttl_is_capped() {
+        let lama = Auth::new(Some("password-lama"), false, 60);
+        let baru = Auth::new(Some("password-baru"), false, u64::MAX);
+        assert_eq!(lama.session_hash("token-acak"), lama.session_hash("token-acak"));
+        assert_ne!(lama.session_hash("token-acak"), baru.session_hash("token-acak"), "kata sandi baru mencabut sesi lama");
+        assert_ne!(lama.session_hash("token-acak"), hex(&sha256(b"token-acak")), "sesi sebelum pengikatan tidak berlaku lagi");
+        assert_eq!(baru.ttl, MAX_TTL_SECS);
     }
 }

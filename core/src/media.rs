@@ -2,7 +2,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::Path, process::Stdio, time::Duration};
-use tokio::process::Command;
+use tokio::{io::AsyncReadExt, process::Command};
+
+/// Batas kewajaran hasil probe (v0.7): media normal yang panjang tetap lolos
+/// (48 jam, 16K, 64 stream), tetapi metadata rekayasa yang mustahil ditolak
+/// sebelum memicu alokasi/disk sebanding durasi di tahap berikutnya.
+const MAX_PROBE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_DURATION_SECS: f64 = 48.0 * 3600.0;
+const MAX_DIMENSION: u64 = 16_384;
+const MAX_STREAMS: usize = 64;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct VideoStream {
@@ -91,6 +99,9 @@ fn parse_rate(s: &str) -> Option<f64> {
 
 pub fn parse_probe(v: &Value) -> Result<MediaInfo, String> {
     let streams = v["streams"].as_array().ok_or("Output ffprobe tidak memiliki streams")?;
+    if streams.len() > MAX_STREAMS {
+        return Err("File memiliki terlalu banyak stream".into());
+    }
     let video = streams
         .iter()
         // abaikan cover art (disposition attached_pic)
@@ -107,15 +118,25 @@ pub fn parse_probe(v: &Value) -> Result<MediaInfo, String> {
         })
         .collect();
     let fmt = &v["format"];
+    let duration_secs = match fmt["duration"].as_str().and_then(|d| d.parse::<f64>().ok()) {
+        // Durasi tidak diketahui tetap diterima (perilaku lama); yang ditolak hanya yang mustahil.
+        Some(d) if !d.is_finite() || d < 0.0 || d > MAX_DURATION_SECS => return Err("Durasi media tidak wajar".into()),
+        other => other,
+    };
+    let (width, height) = (video["width"].as_u64().unwrap_or(0), video["height"].as_u64().unwrap_or(0));
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err("Dimensi video tidak wajar".into());
+    }
     Ok(MediaInfo {
         container: fmt["format_name"].as_str().unwrap_or("unknown").to_string(),
-        duration_secs: fmt["duration"].as_str().and_then(|d| d.parse().ok()),
+        duration_secs,
         bit_rate: fmt["bit_rate"].as_str().and_then(|b| b.parse().ok()),
         video: VideoStream {
             codec: video["codec_name"].as_str().unwrap_or("unknown").to_string(),
-            width: video["width"].as_u64().unwrap_or(0) as u32,
-            height: video["height"].as_u64().unwrap_or(0) as u32,
-            fps: video["avg_frame_rate"].as_str().and_then(parse_rate),
+            width: width as u32,
+            height: height as u32,
+            // FPS mustahil dianggap tidak diketahui, bukan menggagalkan media yang lain wajar.
+            fps: video["avg_frame_rate"].as_str().and_then(parse_rate).filter(|f| f.is_finite() && *f <= 1000.0),
             pix_fmt: video["pix_fmt"].as_str().map(str::to_string),
         },
         audio,
@@ -132,58 +153,61 @@ pub async fn tool_available(name: &str) -> bool {
 
 /// Apakah `name <arg>` berjalan dan berhasil (yt-dlp memakai --version, ffmpeg memakai -version).
 pub async fn binary_runs(name: &str, arg: &str) -> bool {
-    Command::new(name)
-        .arg(arg)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false)
+    // Biner yang menggantung tidak boleh menggantungkan health check.
+    let mut cmd = Command::new(name);
+    cmd.arg(arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    tokio::time::timeout(Duration::from_secs(5), cmd.status()).await.map(|r| r.map(|s| s.success()).unwrap_or(false)).unwrap_or(false)
 }
 
-pub async fn probe(path: &Path) -> Result<MediaInfo, String> {
+/// Menjalankan ffprobe dengan stdout terbatas: dibaca paling banyak batas + 1 byte,
+/// sehingga metadata raksasa tidak pernah seluruhnya masuk memori.
+async fn run_ffprobe(path: &Path) -> Result<Value, String> {
     let mut cmd = Command::new("ffprobe");
     cmd.args(["-v", "error", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_streams", "-i"])
         .arg(path)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
-        .await
-        .map_err(|_| "ffprobe terlalu lama (timeout)".to_string())?
-        .map_err(|e| format!("ffprobe tidak dapat dijalankan: {e}"))?;
-    if !out.status.success() {
+    let mut child = cmd.spawn().map_err(|e| format!("ffprobe tidak dapat dijalankan: {e}"))?;
+    let mut stdout = child.stdout.take().expect("stdout piped");
+    let work = async {
+        let mut buf = Vec::new();
+        (&mut stdout).take(MAX_PROBE_BYTES + 1).read_to_end(&mut buf).await.map_err(|e| format!("ffprobe tidak dapat dijalankan: {e}"))?;
+        if buf.len() as u64 > MAX_PROBE_BYTES {
+            let _ = child.kill().await;
+            return Err("Output ffprobe terlalu besar".to_string());
+        }
+        let status = child.wait().await.map_err(|e| format!("ffprobe tidak dapat dijalankan: {e}"))?;
+        Ok::<_, String>((buf, status))
+    };
+    let (buf, status) = tokio::time::timeout(Duration::from_secs(30), work).await.map_err(|_| "ffprobe terlalu lama (timeout)".to_string())??;
+    if !status.success() {
         return Err("File bukan media yang dapat dibaca".into());
     }
-    let json: Value = serde_json::from_slice(&out.stdout).map_err(|_| "Output ffprobe tidak valid".to_string())?;
-    parse_probe(&json)
+    serde_json::from_slice(&buf).map_err(|_| "Output ffprobe tidak valid".to_string())
+}
+
+pub async fn probe(path: &Path) -> Result<MediaInfo, String> {
+    parse_probe(&run_ffprobe(path).await?)
 }
 
 /// Durasi berkas audio (detik) untuk segmen TTS dan trek dubbing. Berbeda dengan [`probe`],
 /// berkas audio-saja diterima; yang wajib ada adalah track audio dan durasi positif.
 pub async fn probe_duration(path: &Path) -> Result<f64, String> {
-    let mut cmd = Command::new("ffprobe");
-    cmd.args(["-v", "error", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_streams", "-i"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
-        .await
-        .map_err(|_| "ffprobe terlalu lama (timeout)".to_string())?
-        .map_err(|e| format!("ffprobe tidak dapat dijalankan: {e}"))?;
-    if !out.status.success() {
-        return Err("Audio tidak dapat dibaca ffprobe".into());
-    }
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| "Output ffprobe tidak valid".to_string())?;
-    parse_audio_duration(&v)
+    // Pesan kegagalan ffprobe disamakan dengan probe(); isi audio divalidasi di parse_audio_duration.
+    parse_audio_duration(&run_ffprobe(path).await?)
 }
 
 pub fn parse_audio_duration(v: &Value) -> Result<f64, String> {
     let streams = v["streams"].as_array().ok_or("Output ffprobe tidak memiliki streams")?;
+    if streams.len() > MAX_STREAMS {
+        return Err("Berkas memiliki terlalu banyak stream".into());
+    }
     let audio = streams.iter().find(|s| s["codec_type"] == "audio").ok_or("Berkas tidak memiliki track audio")?;
     let secs = |x: &Value| x.as_str().and_then(|d| d.parse::<f64>().ok());
     match secs(&v["format"]["duration"]).or_else(|| secs(&audio["duration"])) {
-        Some(d) if d.is_finite() && d > 0.0 => Ok(d),
+        Some(d) if d.is_finite() && d > 0.0 && d <= MAX_DURATION_SECS => Ok(d),
         _ => Err("Durasi audio tidak diketahui".into()),
     }
 }
@@ -259,5 +283,25 @@ mod tests {
     fn rejects_audio_only() {
         let v = json!({"streams":[{"codec_type":"audio","codec_name":"mp3"}],"format":{}});
         assert!(parse_probe(&v).is_err());
+    }
+
+    #[test]
+    fn probe_bounds_keep_long_media_and_reject_implausible_metadata() {
+        let ok = |dur: &str, w: u64, h: u64, extra: usize| {
+            let mut streams = vec![json!({"codec_type":"video","codec_name":"h264","width":w,"height":h,"avg_frame_rate":"30/1"})];
+            streams.extend((0..extra).map(|_| json!({"codec_type":"audio","codec_name":"aac"})));
+            json!({"streams":streams,"format":{"format_name":"mov,mp4","duration":dur}})
+        };
+        // 24 jam, 16K, dan tepat 64 stream adalah media normal yang harus tetap lolos.
+        assert!(parse_probe(&ok("86400", 15360, 8640, 63)).is_ok());
+        assert!(parse_probe(&ok("172800", 16384, 16384, 0)).is_ok(), "batas inklusif");
+        for bad in [ok("172801", 640, 360, 0), ok("-1", 640, 360, 0), ok("10", 16385, 360, 0), ok("10", 640, 0, 0), ok("10", 640, 360, 64)] {
+            assert!(parse_probe(&bad).is_err(), "{bad}");
+        }
+        // Durasi tidak diketahui tetap diterima seperti sebelumnya.
+        let v = json!({"streams":[{"codec_type":"video","codec_name":"h264","width":640,"height":360}],"format":{"format_name":"mov,mp4"}});
+        assert_eq!(parse_probe(&v).unwrap().duration_secs, None);
+        let v = json!({"streams":[{"codec_type":"audio"}],"format":{"duration":"999999999"}});
+        assert!(parse_audio_duration(&v).is_err(), "durasi audio mustahil ditolak");
     }
 }

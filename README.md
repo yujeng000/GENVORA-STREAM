@@ -4,8 +4,8 @@
 **Konsep:** AI Video Streaming, Translation & Dubbing Platform
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
-**Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Lisensi komponen pihak ketiga (FFmpeg, model Whisper, model TTS) masih perlu diperiksa sebelum rilis.
-**Versi saat ini:** v0.6 (Reliability / Provider Manager) di atas v0.5 `32b7211`: rantai provider terjemahan/TTS terurut dengan retry terbatas, fallback, circuit per job, riwayat percobaan, halaman Provider, dan antrean berfilter/berhalaman, di samping seluruh pipeline v0.5 (impor URL yt-dlp opt-in, relay opt-in, whisper.cpp/faster-whisper, terjemahan per segmen, dubbing per segmen). Batas penting: **tidak ada engine/suara TTS nyata yang dibundel atau teruji** — `mock` hanya nada sinus tiruan (hanya boleh tunggal), `local`/`local2` adapter HTTP ke worker operator yang diuji fake/stub; fallback TTS nyata butuh worker kedua yang berjalan dan suara bisa berganti bila worker berbeda. Lihat [Status v0.6](#status-v06), `V0.6-RELEASE-NOTES.md`, dan `docs/V0.6-TEST-REPORT.md`. Provider/model nyata dan E2E browser nyata belum diuji otomatis.
+**Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Inventaris audit komponen pihak ketiga ada di [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — bukan SBOM lengkap dan bukan klaim aman-komersial; pemeriksaan sebelum rilis tetap perlu.
+**Versi saat ini:** v0.7 (Stabilization) di atas v0.6 `f9acbb7`: penolakan Host/Origin asing, sesi terikat kata sandi (login ulang sekali), batas probe/playlist/worker/tus/disk impor, validasi ulang URL yt-dlp, header keamanan/CSP, dan dokumentasi instalasi/deployment/cadangan/lisensi — tanpa fitur besar, migrasi, atau model baru, di samping seluruh pipeline v0.6. Batas penting: **tidak ada engine/suara TTS nyata yang dibundel atau teruji** (`mock` hanya nada sinus tiruan), yt-dlp tetap mengikuti redirect sendiri, dan ini bukan rilis publik. Lihat [Status v0.7](#status-v07), `V0.7-RELEASE-NOTES.md`, `docs/INSTALL-UBUNTU.md`, `docs/DEPLOYMENT.md`, `docs/BACKUP-RESTORE.md`.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -274,11 +274,11 @@ Sudah diterapkan di v0.1:
 Keterbatasan yang perlu Anda ketahui:
 - Rate limit login bersifat **global**, bukan per klien: pihak luar bisa sengaja memicu blokir 10 menit. Dapat diperbaiki bila ada reverse proxy tepercaya untuk membaca IP klien.
 - **Relay HLS/MP4** (`GENVORA_RELAY_ENABLED=1`) membuat server mengambil URL luar, jadi risikonya SSRF. Mitigasi: setiap hop (termasuk redirect) divalidasi, resolver DNS membuang alamat privat saat koneksi (anti DNS rebinding), proxy sistem dimatikan, hanya URL bertanda tangan HMAC yang bisa diminta, respons non-media dipaksa `application/octet-stream`, dan ada batas sesi, ukuran, serta permintaan paralel. Gunakan hanya untuk sumber yang memang boleh Anda putar.
-- **yt-dlp mengikuti redirect sendiri**; hanya URL awal yang divalidasi anti-SSRF. Karena itu fitur ini opt-in. Pin IP hasil resolve belum ada.
+- **yt-dlp mengikuti redirect sendiri**; URL awal dan URL stream hasil resolve divalidasi anti-SSRF (v0.7), tetapi permintaan di dalam yt-dlp tidak dikendalikan aplikasi. Karena itu fitur ini opt-in. Pin IP hasil resolve belum ada, URL impor utuh masih tersimpan di `jobs.params` untuk retry, dan belum ada timeout keseluruhan impor (ada socket timeout, pembatalan, dan penjaga disk).
 - Impor dari tautan: URL dipakai sebagai argumen setelah `--` (tanpa shell), durasi/ukuran/resolusi dibatasi, file hasil dicek isinya, folder unduhan sementara dibersihkan (juga saat gagal, dibatalkan, atau server mati). Job impor berjalan di antrean yang sama dengan job lain (`GENVORA_JOB_CONCURRENCY`), jadi satu impor panjang dapat menahan job lain bila konkurensi 1.
 - Mode `GENVORA_ALLOW_PRIVATE_URLS=1` mematikan perlindungan SSRF; hanya untuk pengembangan/test.
 - Satu pengguna saja: tidak ada akun atau peran; semua yang login melihat semua media.
-- Perlindungan CSRF mengandalkan SameSite=Strict (tanpa token CSRF terpisah).
+- Perlindungan CSRF: SameSite=Strict ditambah pemeriksaan Host/Origin v0.7 (Host asing 403; nama publik lewat `GENVORA_ALLOWED_HOSTS`), tanpa token CSRF terpisah. Mengganti kata sandi mencabut semua sesi lama.
 
 Aturan berlanjut:
 - Repository GitHub bersifat publik: jangan pernah commit `.env`, `storage/`, atau kunci apa pun; API key dan token hanya di server, tidak pernah ke frontend.
@@ -345,10 +345,27 @@ Ditunda dengan sengaja: retry job otomatis tertunda, pilihan provider dari UI, c
 Prometheus, dedupe konten, riwayat tontonan, prioritas job. Suara/provider nyata dan E2E browser
 nyata tetap belum terverifikasi.
 
-### v0.7–v1.0: Stabilization
-Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, pemeriksaan lisensi komponen pihak ketiga (FFmpeg, model Whisper, dan model TTS) serta kemungkinan rilis publik.
+### v0.7: Stabilization ✅ (dengan catatan)
+Audit dan perbaikan keamanan, batas sumber daya, ketahanan skrip smoke E2E, dokumentasi instalasi Ubuntu/deployment/cadangan, dan inventaris lisensi. Lihat `V0.7-RELEASE-NOTES.md`.
+
+Belum: suara TTS natural, E2E browser yang diklaim lulus di dokumen ini, SBOM lengkap/pemeriksaan hukum, rilis publik.
+
+### v0.8–v1.0
+Belum diinstruksikan. Kandidat yang tersisa dari catatan v0.7: suara nyata, E2E penuh, SBOM, dan keputusan rilis publik.
 
 ## 13. Kriteria Selesai
+
+### v0.7 (stabilisasi, dengan catatan)
+
+| # | Kriteria | Bukti |
+|---|---|---|
+| 1 | Host asing/Origin lintas situs ditolak; loopback, dev Vite, dan proxy terkonfigurasi tetap jalan | test `core/tests/api.rs`, `GENVORA_ALLOWED_HOSTS` |
+| 2 | Ganti kata sandi mencabut sesi, login atomik, tanpa migrasi | test auth; login ulang sekali dinyatakan |
+| 3 | Batas probe/playlist/worker/tus/disk impor; media normal besar tetap lolos | test unit modul terkait |
+| 4 | URL yt-dlp divalidasi ulang, `source_url` tanpa query, detail error provider dibuang | test sources/import/providers |
+| 5 | Dokumentasi instalasi/deployment/cadangan dan inventaris lisensi jujur | `docs/INSTALL-UBUNTU.md`, `docs/DEPLOYMENT.md`, `docs/BACKUP-RESTORE.md`, `THIRD_PARTY_NOTICES.md` |
+| 6 | **Suara natural, E2E browser, Ubuntu/MSRV tertentu, rilis publik** | **Tidak diklaim**; angka test final hanya di `docs/V0.7-TEST-REPORT.md` |
+
 
 ### v0.6 (selesai, dengan catatan)
 
@@ -425,6 +442,25 @@ Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, pe
 - Ekspor video dubbing: setelah pipeline audio stabil.
 
 ---
+
+## Status v0.7
+
+Stabilisasi di atas `f9acbb7`, tanpa migrasi dan tanpa fitur besar: middleware Host/Origin
+(`GENVORA_ALLOWED_HOSTS`), sesi terikat kata sandi, login atomik, cache health 60 detik,
+header keamanan/CSP/cache statis, worker Python berbatas, batas probe (48 jam/16384/64
+stream), hening mengalir, batas playlist relay, `-protocol_whitelist file`, rentang URL
+khusus, validasi ulang URL yt-dlp + `source_url` tanpa query + penjaga disk impor, detail
+error provider dibuang, maksimal 32 sesi tus + penjaga URL klien, memo transkrip, daftar
+izin `lib-env.sh`, dan smoke E2E yang lebih tahan. Konfigurasi v0.6 tidak perlu diubah,
+kecuali login ulang sekali dan `GENVORA_ALLOWED_HOSTS` di balik reverse proxy. Rincian:
+`V0.7-RELEASE-NOTES.md`, `docs/V0.7-CHANGES.md`; hasil pengujian final hanya di
+`docs/V0.7-TEST-REPORT.md`.
+
+**Batas jujur:** yt-dlp mengikuti redirect sendiri; URL impor utuh tetap di `jobs.params`;
+tidak ada timeout keseluruhan impor; suara TTS natural belum terkonfigurasi (`mock` nada
+sinus); bukan rilis publik; E2E browser, versi Ubuntu tertentu, dan MSRV Rust 1.75 tidak
+diklaim terverifikasi di sini. Downgrade kode ke v0.6 kompatibel data kecuali sesi, cadangan
+`storage/` tetap dianjurkan.
 
 ## Status v0.6
 

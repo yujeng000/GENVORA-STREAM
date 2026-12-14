@@ -111,3 +111,20 @@ async fn non_video_via_tus_is_rejected_and_cleaned_up() {
     let (_, _, b) = send(&e.app, get("/api/media")).await;
     assert!(as_json(&b)["items"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn active_session_cap_rejects_the_33rd_and_frees_on_terminate() {
+    let e = env().await;
+    let mut locs = Vec::new();
+    for _ in 0..32 {
+        let (s, loc) = create(&e.app, 10, "v.mp4").await;
+        assert_eq!(s, StatusCode::CREATED);
+        locs.push(loc);
+    }
+    let (s, _) = create(&e.app, 10, "v.mp4").await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "sesi aktif ke-33 ditolak");
+    let (s, _, _) = send(&e.app, tus("DELETE", &locs[0]).body(Body::empty()).unwrap()).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = create(&e.app, 10, "v.mp4").await;
+    assert_eq!(s, StatusCode::CREATED, "slot bebas setelah dibatalkan");
+}

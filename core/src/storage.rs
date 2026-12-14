@@ -90,6 +90,9 @@ impl Storage {
     pub fn tus_part(&self, id: Uuid) -> PathBuf {
         self.root.join("tus").join(format!("{id}.part"))
     }
+    pub fn tus_dir(&self) -> PathBuf {
+        self.root.join("tus")
+    }
     pub fn tus_info(&self, id: Uuid) -> PathBuf {
         self.root.join("tus").join(format!("{id}.json"))
     }

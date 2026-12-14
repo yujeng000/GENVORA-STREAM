@@ -18,7 +18,7 @@ use crate::{
     transcode::{run_ffmpeg, RunError},
     transcript::Transcript,
     translate::{SegmentStatus, TranslatedSegment, Translation},
-    tts::{mock::pcm_wav, AudioValidationError, ProviderKind, TtsCallError, TtsEngine, TtsProviderInfo, AUDIO_EXTENSIONS},
+    tts::{mock::pcm_wav_header, AudioValidationError, ProviderKind, TtsCallError, TtsEngine, TtsProviderInfo, AUDIO_EXTENSIONS},
     SharedState,
 };
 use serde::{Deserialize, Serialize};
@@ -662,9 +662,22 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
     Ok(())
 }
 
+/// Hening ditulis mengalir dalam potongan tetap: RAM tidak sebanding durasi
+/// (hening awal media berjam-jam dulu berarti ratusan MB vec sampel + salinannya).
 async fn write_silence(path: &Path, secs: f64) -> Result<(), RunError> {
-    let samples = (secs.max(0.0) * TRACK_SAMPLE_RATE as f64).round() as usize;
-    tokio::fs::write(path, pcm_wav(TRACK_SAMPLE_RATE, &vec![0i16; samples])).await.map_err(|e| fail(e.to_string()))
+    use tokio::io::AsyncWriteExt;
+    let samples = (secs.max(0.0) * TRACK_SAMPLE_RATE as f64).round() as u64;
+    let data_len = u32::try_from(samples.saturating_mul(2)).map_err(|_| fail("Slot hening terlalu panjang untuk WAV"))?;
+    let mut file = tokio::fs::File::create(path).await.map_err(|e| fail(e.to_string()))?;
+    file.write_all(&pcm_wav_header(TRACK_SAMPLE_RATE, data_len)).await.map_err(|e| fail(e.to_string()))?;
+    let zeros = [0u8; 64 * 1024];
+    let mut left = data_len as u64;
+    while left > 0 {
+        let n = left.min(zeros.len() as u64) as usize;
+        file.write_all(&zeros[..n]).await.map_err(|e| fail(e.to_string()))?;
+        left -= n as u64;
+    }
+    file.flush().await.map_err(|e| fail(e.to_string()))
 }
 
 /// Argumen normalisasi satu segmen: tempo hasil sinkronisasi, lalu hening sampai slot penuh.
@@ -921,5 +934,25 @@ mod tests {
         assert!(j.ends_with("/t/piece-000000.wav"));
         let c = concat_args(Path::new("/t/concat.txt"), Path::new("/t/track.m4a")).join(" ");
         assert!(c.contains("-f concat") && c.contains("-c:a aac") && c.ends_with("/t/track.m4a"), "{c}");
+    }
+
+    #[tokio::test]
+    async fn silence_is_streamed_with_exact_header_and_size() {
+        let dir = std::env::temp_dir().join(format!("genvora-silence-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 90 detik melewati banyak potongan tulis; isinya harus persis WAV hening lama.
+        let p = dir.join("hening.wav");
+        write_silence(&p, 90.0).await.unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        let data = 90 * TRACK_SAMPLE_RATE * 2;
+        assert_eq!(bytes.len(), 44 + data as usize);
+        assert_eq!(&bytes[..44], crate::tts::mock::pcm_wav_header(TRACK_SAMPLE_RATE, data).as_slice());
+        assert!(bytes[44..].iter().all(|b| *b == 0));
+        // Pecahan detik dan nol tetap sama seperti pembulatan lama.
+        write_silence(&p, 0.0001).await.unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), 44 + 5 * 2, "4,8 sampel dibulatkan ke 5");
+        write_silence(&p, 0.0).await.unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), 44);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
