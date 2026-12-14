@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeCount, hostOf, importUrlOf, KIND_LABEL, latestJobFor, needsRefresh, needsTranscriptRefresh, progressLabel, upsertJob } from './jobs';
+import { activeCount, hostOf, importUrlOf, jobPageQuery, KIND_LABEL, latestJobFor, needsRefresh, needsTranscriptRefresh, pageInfo, progressLabel, sortJobsForQueue, upsertJob } from './jobs';
 import type { Job, MediaRecord } from '../types';
 
 const job = (o: Partial<Job>): Job => ({
@@ -88,5 +88,32 @@ describe('jobs', () => {
     expect(needsRefresh({ ...rec, playback_file: 'playback.mp4' }, job({ status: 'succeeded' }))).toBe(false);
     expect(needsRefresh(rec, job({ status: 'running' }))).toBe(false);
     expect(needsRefresh(null, job({ status: 'succeeded' }))).toBe(false);
+  });
+});
+
+describe('riwayat antrean berhalaman (v0.6)', () => {
+  it('urutan yang sama dengan backend: berjalan, antre terlama, selesai terbaru', () => {
+    const jobs = [
+      job({ id: 'selesai-lama', status: 'succeeded', created_at: 1 }),
+      job({ id: 'antre-baru', status: 'queued', created_at: 9 }),
+      job({ id: 'gagal-baru', status: 'failed', created_at: 8 }),
+      job({ id: 'antre-lama', status: 'queued', created_at: 2 }),
+      job({ id: 'jalan', status: 'running', created_at: 5 }),
+    ];
+    expect(sortJobsForQueue(jobs).map((j) => j.id)).toEqual(['jalan', 'antre-lama', 'antre-baru', 'gagal-baru', 'selesai-lama']);
+    expect(jobs[0]?.id).toBe('selesai-lama'); // input tidak diubah
+  });
+
+  it('query halaman hanya mengirim saringan yang diisi', () => {
+    expect(jobPageQuery({ status: '', kind: '' }, 0)).toBe('limit=25&offset=0');
+    expect(jobPageQuery({ status: 'failed', kind: 'dub' }, 2)).toBe('limit=25&offset=50&status=failed&kind=dub');
+    expect(jobPageQuery({ status: '', kind: '' }, -1)).toContain('offset=0');
+  });
+
+  it('hitungan halaman dari total backend, termasuk kosong dan halaman terakhir', () => {
+    expect(pageInfo(60, 25, 25, 25)).toEqual({ page: 2, pages: 3, hasPrev: true, hasNext: true, from: 26, to: 50 });
+    expect(pageInfo(60, 25, 50, 10)).toEqual({ page: 3, pages: 3, hasPrev: true, hasNext: false, from: 51, to: 60 });
+    expect(pageInfo(0, 25, 0, 0)).toEqual({ page: 1, pages: 1, hasPrev: false, hasNext: false, from: 0, to: 0 });
+    expect(pageInfo(25, 25, 0, 25).hasNext).toBe(false);
   });
 });

@@ -8,10 +8,8 @@
 use super::http::Http;
 #[cfg(test)]
 use super::http::{parse_base_url, parse_response};
-#[cfg(not(test))]
-use super::http::parse_base_url;
 use super::{BoxFuture, ProviderError, ProviderInfo, ProviderKind, TranslateRequest, TranslationProvider};
-use crate::config::{Secret, TranslationConfig};
+use crate::config::{Secret, TranslationConfig, TranslationProviderConfig};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -23,18 +21,13 @@ pub struct LibreTranslate {
 
 impl LibreTranslate {
     pub fn new(cfg: &TranslationConfig) -> Result<Self, String> {
-        Self::with_identity(cfg, "libretranslate", "LibreTranslate (kompatibel)", true, "http://127.0.0.1:5000")
+        Self::with_identity(&super::single_config(cfg, "libretranslate"), "LibreTranslate (kompatibel)", true, "http://127.0.0.1:5000")
     }
 
     /// Server dengan protokol yang sama (`POST /translate`, `GET /languages`), mis. worker NLLB milik proyek ini.
-    pub fn with_identity(cfg: &TranslationConfig, id: &str, name: &str, auto_detect: bool, default_url: &str) -> Result<Self, String> {
-        let url = cfg.url.as_deref().unwrap_or(default_url);
-        let (addr, loopback) = parse_base_url(url)?;
-        if !loopback && !cfg.allow_remote {
-            return Err("GENVORA_TRANSLATION_URL bukan loopback. Teks transkrip akan dikirim lewat jaringan tanpa enkripsi; \
-                        set GENVORA_TRANSLATION_ALLOW_REMOTE=1 hanya bila Anda memahami dan menyetujuinya."
-                .into());
-        }
+    pub fn with_identity(cfg: &TranslationProviderConfig, name: &str, auto_detect: bool, default_url: &str) -> Result<Self, String> {
+        let id = cfg.id.as_str();
+        let (addr, loopback) = super::http::resolve_addr(cfg, default_url)?;
         Ok(Self {
             info: ProviderInfo {
                 id: id.into(),
@@ -51,14 +44,10 @@ impl LibreTranslate {
     }
 
     /// Hapus API key dari pesan yang berasal dari server sebelum ditampilkan/dicatat.
+    /// Key diganti SEBELUM pemotongan (lihat `providers::scrub`): urutan lama
+    /// memotong lebih dulu, sehingga key di batas potong bocor sebagian.
     fn scrub(&self, msg: &str) -> String {
-        let mut m: String = msg.chars().filter(|c| !c.is_control()).take(200).collect();
-        if let Some(k) = &self.api_key {
-            if !k.expose().is_empty() {
-                m = m.replace(k.expose(), "***");
-            }
-        }
-        m
+        crate::providers::scrub(msg, self.api_key.as_ref(), &[])
     }
 }
 
@@ -125,6 +114,7 @@ mod tests {
         let p = LibreTranslate::new(&cfg).unwrap();
         assert_eq!(p.info().kind, ProviderKind::Remote);
         assert_eq!(p.scrub("invalid key S3CRET-KEY!"), "invalid key ***!");
+        assert!(!p.scrub(&format!("{}S3CRET-KEY", "x".repeat(196))).contains("S3CR"), "key di batas potong tidak bocor sebagian");
         assert!(!format!("{cfg:?}").contains("S3CRET-KEY"), "Debug config tidak boleh membocorkan key");
     }
 

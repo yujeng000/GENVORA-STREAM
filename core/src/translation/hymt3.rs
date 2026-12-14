@@ -5,7 +5,7 @@
 //! Server dijalankan dengan `./scripts/translator.sh hymt3`.
 use super::http::{resolve_addr, status_error, Http};
 use super::{lang, llm, BoxFuture, ProviderError, ProviderInfo, ProviderKind, TranslateRequest, TranslationProvider};
-use crate::config::TranslationConfig;
+use crate::config::{TranslationConfig, TranslationProviderConfig};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -19,6 +19,10 @@ pub struct HyMt3 {
 
 impl HyMt3 {
     pub fn new(cfg: &TranslationConfig) -> Result<Self, String> {
+        Self::from_provider(&super::single_config(cfg, "hymt3"))
+    }
+
+    pub fn from_provider(cfg: &TranslationProviderConfig) -> Result<Self, String> {
         let (addr, loopback) = resolve_addr(cfg, DEFAULT_URL)?;
         Ok(Self {
             info: ProviderInfo {

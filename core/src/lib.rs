@@ -11,6 +11,7 @@ pub mod importer;
 pub mod jobs;
 pub mod media;
 pub mod options;
+pub mod providers;
 pub mod relay;
 pub mod sources;
 pub mod storage;
@@ -46,7 +47,7 @@ pub struct AppState {
     pub relay: relay::Relay,
     /// Cache singkat status terpasangnya yt-dlp (menjalankan --version tidak murah).
     pub ytdlp_probe: Mutex<Option<(std::time::Instant, bool)>>,
-    /// Engine terjemahan (None bila GENVORA_TRANSLATION_PROVIDER tidak diset).
+    /// Engine terjemahan (None bila provider/rantai terjemahan tidak diset).
     pub translation: Option<translation::TranslationEngine>,
     /// Engine TTS untuk dubbing (None bila GENVORA_TTS_PROVIDER tidak diset).
     pub tts: Option<tts::TtsEngine>,
@@ -84,30 +85,56 @@ pub async fn build_app_with(config: config::Config, provider: Option<Arc<dyn tra
 }
 
 /// Seperti [`build_app_with`], ditambah provider TTS yang bisa disuntikkan (v0.5).
-/// `None` pada salah satu provider berarti ikuti konfigurasi.
+/// `None` pada salah satu provider berarti ikuti konfigurasi (termasuk rantai v0.6).
 pub async fn build_app_with_providers(
     config: config::Config,
     provider: Option<Arc<dyn translation::TranslationProvider>>,
     tts_provider: Option<Arc<dyn tts::TtsProvider>>,
+) -> std::io::Result<Router> {
+    let backoff = Duration::from_millis(config.provider_retry_backoff_ms.clamp(0, 10_000));
+    let translation = provider.map(|p| {
+        translation::TranslationEngine::new(p, Duration::from_secs(config.translation.timeout_secs.clamp(1, 300)))
+            .with_retry_policy(config.translation.retries, backoff)
+    });
+    let tts = tts_provider.map(|p| {
+        tts::TtsEngine::new(p, Duration::from_secs(config.tts.timeout_secs.clamp(1, 600)), config.tts.voice.clone())
+            .with_retry_policy(config.tts.retries, backoff)
+    });
+    build_app_with_engines(config, translation, tts).await
+}
+
+/// Injeksi engine utuh (v0.6): jalur test untuk rantai provider suntikan dengan
+/// timeout/retry/backoff per engine. `None` berarti ikuti konfigurasi.
+pub async fn build_app_with_engines(
+    config: config::Config,
+    translation: Option<translation::TranslationEngine>,
+    tts: Option<tts::TtsEngine>,
 ) -> std::io::Result<Router> {
     let storage = storage::Storage::new(config.storage_dir.clone()).await?;
     storage.cleanup_stale_tus(Duration::from_secs(48 * 3600)).await;
     let db = db::Db::open(&storage.db_path()).map_err(std::io::Error::other)?;
     let jobs = jobs::JobManager::new(db.clone());
     jobs.recover().await.map_err(|e| std::io::Error::other(format!("{e:?}")))?;
-    let auth = auth::Auth::new(config.password.as_deref(), config.cookie_secure, config.session_ttl_secs);
+    let auth = auth::Auth::new(config.password.as_ref().map(|p| p.expose()), config.cookie_secure, config.session_ttl_secs);
     let options = RwLock::new(storage.load_options().await);
 
-    let provider = match provider {
-        Some(p) => Some(p),
-        None => translation::build_provider(&config.translation).map_err(std::io::Error::other)?,
+    let backoff = Duration::from_millis(config.provider_retry_backoff_ms.clamp(0, 10_000));
+    let translation = match translation {
+        Some(e) => Some(e),
+        None => translation::build_chain(&config.translation)
+            .map_err(std::io::Error::other)?
+            .map(|nodes| translation::TranslationEngine::chain(nodes, config.translation.retries, backoff))
+            .transpose()
+            .map_err(std::io::Error::other)?,
     };
-    let translation = provider.map(|p| translation::TranslationEngine::new(p, Duration::from_secs(config.translation.timeout_secs.clamp(1, 300))));
-    let tts_provider = match tts_provider {
-        Some(p) => Some(p),
-        None => tts::build_provider(&config.tts).map_err(std::io::Error::other)?,
+    let tts = match tts {
+        Some(e) => Some(e),
+        None => tts::build_chain(&config.tts)
+            .map_err(std::io::Error::other)?
+            .map(|nodes| tts::TtsEngine::chain(nodes, config.tts.retries, backoff, config.tts.voice.clone()))
+            .transpose()
+            .map_err(std::io::Error::other)?,
     };
-    let tts = tts_provider.map(|p| tts::TtsEngine::new(p, Duration::from_secs(config.tts.timeout_secs.clamp(1, 600)), config.tts.voice.clone()));
     if let Some(engine) = &tts {
         // Suara bawaan dari konfigurasi juga harus dikenal provider suntikan.
         engine.check_voice(engine.default_voice()).map_err(std::io::Error::other)?;

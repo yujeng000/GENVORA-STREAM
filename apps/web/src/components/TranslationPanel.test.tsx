@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TranslationPanel } from './TranslationPanel';
 import { DEFAULT_OPTIONS, effectiveOptions } from '../lib/options';
-import type { Job, MediaRecord, TranslationStatus, VideoOverrides, VideoSettingsResponse } from '../types';
+import type { Job, MediaRecord, TranslationProviderInfo, TranslationProviderStatus, TranslationStatus, VideoOverrides, VideoSettingsResponse } from '../types';
 
 afterEach(cleanup);
 
@@ -16,7 +16,11 @@ const settings = (ov: Partial<VideoOverrides> = {}): VideoSettingsResponse => {
 };
 const rec = (o: Partial<MediaRecord> = {}) =>
   ({ id: 'm1', transcript: { language: 'en', segment_count: 3, duration: 5, model: 't', created_at: 1 }, translations: [], overrides: null, ...o }) as MediaRecord;
-const provider: TranslationStatus = { configured: true, available: true, reason: null, provider: { id: 'mock', name: 'Mock', kind: 'mock', supports_auto_detect: true, max_batch_items: 8, max_batch_chars: 100, languages: [] } };
+const trInfo = (o: Partial<TranslationProviderInfo> = {}): TranslationProviderInfo => ({ id: 'mock', name: 'Mock', kind: 'mock', supports_auto_detect: true, max_batch_items: 8, max_batch_chars: 100, languages: [], ...o });
+const node = (priority: number, info: TranslationProviderInfo = trInfo(), available = true, reason: string | null = null): TranslationProviderStatus => ({
+  priority, role: priority === 1 ? 'primary' : 'fallback', available, reason, checked_at: 100, timeout_secs: 120, provider: info,
+});
+const provider: TranslationStatus = { configured: true, available: true, reason: null, retries: 1, provider: trInfo(), providers: [node(1)] };
 const noop = () => undefined;
 const base = { rec: rec(), settings: settings(), provider, job: undefined as Job | undefined, onSave: noop, onTranslate: noop, onCancel: noop, onRetry: noop, onDelete: noop };
 
@@ -78,7 +82,7 @@ describe('TranslationPanel', () => {
 
   it('selesai: ringkasan, unduhan bilingual, hapus butuh konfirmasi', () => {
     const onDelete = vi.fn();
-    const r = rec({ translations: [{ source_language: 'en', target_language: 'id', provider: 'mock', segment_count: 3, translated_count: 3, failed_count: 0, updated_at: 9 }] });
+    const r = rec({ translations: [{ source_language: 'en', target_language: 'id', provider: 'mock', providers: [], segment_count: 3, translated_count: 3, failed_count: 0, updated_at: 9 }] });
     const job = { id: 'j3', kind: 'translate', status: 'succeeded', progress: 1 } as Job;
     render(<TranslationPanel {...base} rec={r} job={job} onDelete={onDelete} />);
     expect(screen.getByText(/3 dari 3 segmen diterjemahkan ke Indonesia/)).toBeTruthy();
@@ -90,7 +94,7 @@ describe('TranslationPanel', () => {
   });
 
   it('provider belum dikonfigurasi: tidak menjanjikan fitur', () => {
-    const p: TranslationStatus = { configured: false, available: false, provider: null, reason: 'Provider terjemahan belum dikonfigurasi (GENVORA_TRANSLATION_PROVIDER).' };
+    const p: TranslationStatus = { configured: false, available: false, provider: null, providers: [], retries: 1, reason: 'Provider terjemahan belum dikonfigurasi (GENVORA_TRANSLATION_PROVIDER).' };
     render(<TranslationPanel {...base} provider={p} />);
     expect((screen.getByRole('button', { name: 'Terjemahkan' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/belum dikonfigurasi/)).toBeTruthy();
@@ -99,5 +103,26 @@ describe('TranslationPanel', () => {
   it('galat penyimpanan ditampilkan', () => {
     render(<TranslationPanel {...base} error="Pengaturan video tidak tersimpan: Kode bahasa tujuan tidak valid" />);
     expect(screen.getByRole('alert').textContent).toContain('tidak tersimpan');
+  });
+
+  it('utama mati, cadangan sehat: tombol tetap aktif dan alasannya dikatakan', () => {
+    const hymt3 = trInfo({ id: 'hymt3', name: 'Hy-MT3', kind: 'local' });
+    const nllb = trInfo({ id: 'nllb', name: 'NLLB', kind: 'local' });
+    const chain: TranslationStatus = { ...provider, provider: hymt3, providers: [node(1, hymt3, false, 'koneksi ditolak'), node(2, nllb)] };
+    const { rerender } = render(<TranslationPanel {...base} provider={chain} />);
+    expect((screen.getByRole('button', { name: 'Terjemahkan' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText(/cadangan NLLB sehat/)).toBeTruthy();
+    expect(screen.queryByText(/tiruan/)).toBeNull();
+    // Keduanya mati: tombol mati, bukan menjanjikan cadangan.
+    rerender(<TranslationPanel {...base} provider={{ ...chain, available: false, providers: [node(1, hymt3, false, 'mati'), node(2, nllb, false, 'mati juga')] }} />);
+    expect((screen.getByRole('button', { name: 'Terjemahkan' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Semua provider/)).toBeTruthy();
+  });
+
+  it('provider remote dalam rantai diperingatkan walau bukan yang utama', () => {
+    const hymt3 = trInfo({ id: 'hymt3', name: 'Hy-MT3', kind: 'local' });
+    const jauh = trInfo({ id: 'libretranslate', name: 'LibreTranslate', kind: 'remote' });
+    render(<TranslationPanel {...base} provider={{ ...provider, provider: hymt3, providers: [node(1, hymt3), node(2, jauh)] }} />);
+    expect(screen.getByText(/teks transkrip dikirim lewat jaringan bila provider itu yang dipakai/)).toBeTruthy();
   });
 });

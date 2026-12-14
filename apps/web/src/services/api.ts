@@ -3,8 +3,11 @@ import type {
   Dubbing,
   Health,
   Job,
+  JobPage,
   MediaRecord,
   ProcessingOptions,
+  ProviderAttempt,
+  ProvidersResponse,
   RelayRequest,
   RelaySession,
   ResolvedSource,
@@ -95,7 +98,14 @@ export const api = {
   deleteDubbing: (id: string, lang: string) => request<void>(`/media/${enc(id)}/dubbing?lang=${enc(lang)}`, { method: 'DELETE' }),
   /** Trek dubbing m4a (Range). `v` hanya untuk membuang cache browser saat trek berubah. */
   dubbingAudioUrl: (id: string, lang: string, v?: number) => `/api/media/${enc(id)}/dubbing/audio?lang=${enc(lang)}${v === undefined ? '' : `&v=${v}`}`,
-  listJobs: () => request<{ items: Job[] }>('/jobs').then((r) => r.items),
+  /** Pemantauan kedua rantai provider (v0.6). Tanpa URL, API key, biaya, atau kuota. */
+  providers: () => request<ProvidersResponse>('/providers'),
+  /** Riwayat percobaan provider terbaru; `capability` kosong = keduanya. */
+  providerHistory: (capability: ProviderAttempt['capability'] | '', limit = 50) =>
+    request<{ items: ProviderAttempt[]; limit: number }>(`/providers/history?limit=${limit}${capability ? `&capability=${capability}` : ''}`).then((r) => r.items),
+  listJobs: () => request<JobPage>('/jobs').then((r) => r.items),
+  /** Satu halaman riwayat job; query-nya dibuat `jobPageQuery` di lib/jobs. */
+  listJobPage: (query: string) => request<JobPage>(`/jobs?${query}`),
   cancelJob: (id: string) => request<Job>(`/jobs/${enc(id)}/cancel`, json('POST')),
   retryJob: (id: string) => request<Job>(`/jobs/${enc(id)}/retry`, json('POST')),
   streamUrl: (id: string) => `/api/media/${enc(id)}/stream`,

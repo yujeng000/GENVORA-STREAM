@@ -1623,7 +1623,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Status provider terjemahan (dikonfigurasi, dapat dijangkau, kemampuan) */
+        /** Status rantai terjemahan (v0.6). provider = utama, available = ada yang sehat, providers = rantai terurut dengan health cache sekitar 5 detik. Tanpa URL atau API key */
         get: {
             parameters: {
                 query?: never;
@@ -1897,7 +1897,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Status provider TTS (dikonfigurasi, dapat dijangkau, bahasa dan suara) */
+        /** Status rantai TTS (v0.6), bentuk yang sama seperti terjemahan ditambah default_voice. Tanpa URL atau API key */
         get: {
             parameters: {
                 query?: never;
@@ -1926,14 +1926,14 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/jobs": {
+    "/api/providers": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Daftar job (200 terbaru) */
+        /** Pemantauan provider (v0.6, terautentikasi): kedua rantai terurut beserta health, hitungan job per status, konkurensi job, jeda retry, dan versi. Tanpa URL, API key, biaya, atau kuota. /api/health publik tetap tanpa detail provider. */
         get: {
             parameters: {
                 query?: never;
@@ -1949,10 +1949,108 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
+                        "application/json": components["schemas"]["ProvidersResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/providers/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Riwayat percobaan provider terbaru (v0.6, terautentikasi). Satu baris per percobaan panggilan job, termasuk retry; health tidak dicatat. Tanpa teks segmen, URL, dan API key. */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Dibatasi 1..200 */
+                    limit?: number;
+                    capability?: "translation" | "tts";
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
                         "application/json": {
-                            items: components["schemas"]["Job"][];
+                            items: components["schemas"]["ProviderAttempt"][];
+                            limit: number;
                         };
                     };
+                };
+                /** @description limit bukan angka atau capability tidak dikenal */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Daftar job tersaring dan berhalaman (v0.6). Tanpa query = 200 pertama. Urutan disengaja: aktif lebih dulu (running, lalu queued terlama), baru selesai terbaru, agar job antre lama tidak hilang dari halaman pertama. total = seluruh job yang cocok dengan saringan. */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Dibatasi 1..500 */
+                    limit?: number;
+                    /** @description Dibatasi 0..1000000 */
+                    offset?: number;
+                    status?: components["schemas"]["JobStatus"];
+                    kind?: components["schemas"]["JobKind"];
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["JobPage"];
+                    };
+                };
+                /** @description limit/offset bukan angka */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
             };
         };
@@ -2112,7 +2210,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Server-Sent Events. Event `job` berisi objek Job setiap kali status/progres berubah. */
+        /** Server-Sent Events. Event `job` berisi objek Job setiap kali status/progres berubah. Event `resync` ({skipped}) berarti klien tertinggal dan harus mengambil ulang GET /api/jobs. */
         get: {
             parameters: {
                 query?: never;
@@ -2199,10 +2297,52 @@ export interface components {
             /** @description Kosong = tidak dibatasi */
             languages: string[];
         };
+        /**
+         * @description mock = tiruan; local = loopback; remote = teks dikirim lewat jaringan
+         * @enum {string}
+         */
+        ProviderKind: "mock" | "local" | "remote";
+        /** @description Identitas provider di kepala berkas hasil skema 2. kind null hanya provenans terjemahan v1 selain mock, yang jenisnya tidak pernah dicatat. */
+        ProviderRef: {
+            id: string;
+            name: string;
+            /** @enum {string|null} */
+            kind: "mock" | "local" | "remote" | null;
+        };
+        TranslationProviderStatus: {
+            /** @description 1 = dicoba lebih dulu */
+            priority: number;
+            /** @enum {string} */
+            role: "primary" | "fallback";
+            available: boolean;
+            reason: string | null;
+            /** @description Unix detik pemeriksaan health (cache sekitar 5 detik) */
+            checked_at: number;
+            timeout_secs: number;
+            provider: components["schemas"]["TranslationProviderInfo"];
+        };
+        TtsProviderStatus: {
+            /** @description 1 = dicoba lebih dulu */
+            priority: number;
+            /** @enum {string} */
+            role: "primary" | "fallback";
+            available: boolean;
+            reason: string | null;
+            checked_at: number;
+            timeout_secs: number;
+            provider: components["schemas"]["TtsProviderInfo"];
+        };
         TranslationStatus: {
             configured: boolean;
+            /** @description Ada minimal satu provider sehat */
             available: boolean;
+            /** @description Provider utama (field lama) */
             provider: components["schemas"]["TranslationProviderInfo"] | null;
+            /** @description Rantai terurut; kosong bila tidak dikonfigurasi */
+            providers: components["schemas"]["TranslationProviderStatus"][];
+            /** @description Retry per panggilan khusus galat unavailable (0..3) */
+            retries: number;
+            /** @description Alasan utama bila tidak ada yang sehat */
             reason: string | null;
         };
         /** @enum {string} */
@@ -2224,12 +2364,16 @@ export interface components {
             provider: string;
         };
         Translation: {
+            /** @description 2 untuk hasil baru; 1 adalah berkas lama yang tetap dibaca */
             schema_version: number;
             /** Format: uuid */
             video_id: string;
             source_language: string;
             target_language: string;
+            /** @description Provider utama saat dibuat atau dilanjutkan */
             provider: string;
+            /** @description Skema 2: rantai sekarang lalu provenans lama; provider tiap segmen anggotanya. V1: kosong */
+            providers: components["schemas"]["ProviderRef"][];
             /** @description Hash isi transkrip sumber; terjemahan hanya berlaku bila transkrip sama persis */
             transcript_fingerprint: string;
             created_at: number;
@@ -2240,13 +2384,15 @@ export interface components {
             source_language: string;
             target_language: string;
             provider: string;
+            /** @description Metadata lama tanpa field ini dibaca sebagai daftar kosong */
+            providers: components["schemas"]["ProviderRef"][];
             segment_count: number;
             translated_count: number;
             failed_count: number;
             updated_at: number;
         };
         TtsProviderInfo: {
-            /** @description mock atau local */
+            /** @description local, local2, atau mock */
             id: string;
             name: string;
             /**
@@ -2261,10 +2407,15 @@ export interface components {
         };
         TtsStatus: {
             configured: boolean;
+            /** @description Ada minimal satu provider sehat */
             available: boolean;
+            /** @description Provider utama (field lama) */
             provider: components["schemas"]["TtsProviderInfo"] | null;
+            providers: components["schemas"]["TtsProviderStatus"][];
             /** @description GENVORA_TTS_VOICE bila diisi */
             default_voice: string | null;
+            /** @description Retry per panggilan khusus galat unavailable (0..3) */
+            retries: number;
             reason: string | null;
         };
         /**
@@ -2296,21 +2447,27 @@ export interface components {
             audio_duration_secs: number | null;
             /** @description 1,0 sampai 1,25; null bila segmen tidak masuk trek */
             tempo: number | null;
+            /** @description Skema 2: penghasil audio, atau yang terakhir mencoba bila gagal; null untuk pending/skipped dan v1 */
+            provider: string | null;
         };
         Dubbing: {
+            /** @description 2 untuk hasil baru dan v1 yang sudah dimigrasi saat resume; 1 tetap dibaca */
             schema_version: number;
             /** Format: uuid */
             video_id: string;
             source_language: string;
             target_language: string;
+            /** @description Provider utama saat dibuat atau dilanjutkan */
             provider: string;
+            /** @description Skema 2: rantai sekarang lalu provenans lama. V1: kosong */
+            providers: components["schemas"]["ProviderRef"][];
             /**
-             * @description mock = nada tiruan, bukan suara; UI wajib menandainya
+             * @description mock = nada tiruan, bukan suara, UI wajib menandainya. Skema 2 adalah batas atas kepala berkas: remote bila ada provider remote terkonfigurasi atau tercatat
              * @enum {string}
              */
             provider_kind: "mock" | "local" | "remote";
             voice: string | null;
-            /** @description Hash terjemahan + provider + suara; dubbing hanya berlaku bila ketiganya sama persis */
+            /** @description Skema 2: hash isi dan status terjemahan + bahasa + sidik jari transkrip + suara, tanpa kepala provider atau rantai. V1 memakai rumus lama */
             fingerprint: string;
             created_at: number;
             updated_at: number;
@@ -2322,6 +2479,8 @@ export interface components {
         DubbingInfo: {
             target_language: string;
             provider: string;
+            /** @description Metadata lama tanpa field ini dibaca sebagai daftar kosong */
+            providers: components["schemas"]["ProviderRef"][];
             /** @enum {string} */
             provider_kind: "mock" | "local" | "remote";
             voice: string | null;
@@ -2503,6 +2662,55 @@ export interface components {
             attempts: number;
             created_at: number;
             updated_at: number;
+        };
+        JobPage: {
+            items: components["schemas"]["Job"][];
+            /** @description Seluruh job yang cocok dengan saringan */
+            total: number;
+            limit: number;
+            offset: number;
+        };
+        JobCounts: {
+            queued: number;
+            running: number;
+            succeeded: number;
+            failed: number;
+            cancelled: number;
+        };
+        ProvidersResponse: {
+            version: string;
+            job_concurrency: number;
+            /** @description Jeda basis retry; digandakan tiap retry */
+            provider_retry_backoff_ms: number;
+            jobs: components["schemas"]["JobCounts"];
+            translation: components["schemas"]["TranslationStatus"];
+            tts: components["schemas"]["TtsStatus"];
+        };
+        /** @description Satu percobaan panggilan provider. Tanpa teks segmen, URL, dan API key; error sudah dibersihkan dan dibatasi. */
+        ProviderAttempt: {
+            id: number;
+            /** @description Unix detik */
+            created_at: number;
+            /** Format: uuid */
+            job_id: string | null;
+            /** Format: uuid */
+            media_id: string | null;
+            /** @enum {string} */
+            capability: "translation" | "tts";
+            provider: string;
+            /** @description 1 = pertama, lebih dari 1 = retry */
+            attempt: number;
+            /**
+             * @description succeeded berarti kontrak dipenuhi; item invalid terlihat dari succeeded lebih kecil dari items
+             * @enum {string}
+             */
+            outcome: "succeeded" | "failed";
+            /** @enum {string|null} */
+            error_class: "unavailable" | "rejected" | "invalid" | "timeout" | null;
+            items: number;
+            succeeded: number;
+            duration_ms: number;
+            error: string | null;
         };
         Error: {
             error?: {

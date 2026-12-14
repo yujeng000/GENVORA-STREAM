@@ -2,6 +2,7 @@ import type { Dubbing, DubbingInfo, EffectiveOptions, Job, MediaRecord, TtsStatu
 import { isActiveJob, isPlayable } from '../types';
 import { languageLabel } from './options';
 import type { Availability } from './translation';
+import { assessChain, chainDownReason, chainRefs, effectiveRefs, languageSupported, sameMockness, segmentProvenance, ttsEligible, type Provenance } from './providers';
 import { api } from '../services/api';
 
 /** Pilihan audio pemutar. Subtitle tidak ikut berubah: ia selalu mengikuti pengaturan pengguna. */
@@ -38,12 +39,18 @@ export const dubbingFinished = (d: Dubbing): boolean => {
   return c.failed === 0 && c.pending === 0;
 };
 
-/** Cermin `TtsEngine::check_language`: daftar kosong = tidak dibatasi, varian regional mengikuti bahasa dasar. */
+/** Minimal satu provider dalam rantai mendukung bahasa ini (daftar kosong = tidak dibatasi aplikasi). */
 export function ttsSupportsLanguage(tts: TtsStatus | null, language: string): boolean {
-  const langs = tts?.provider?.languages ?? [];
-  if (langs.length === 0) return true;
-  const primary = language.split('-')[0] ?? language;
-  return langs.some((x) => x === language || x === primary);
+  if (!tts || tts.providers.length === 0) return true;
+  return tts.providers.some((n) => languageSupported(n.provider.languages, language));
+}
+
+/** Penghasil audio segmen yang masuk trek, dari provider tiap segmen. Hasil v1 tidak mencatatnya per segmen, jadi provider tunggal kepala berkasnya yang dipakai. */
+export function dubbingProvenance(d: Dubbing): Provenance[] {
+  return segmentProvenance(
+    d.segments.filter((s) => s.status === 'ok').map((s) => s.provider ?? (d.schema_version === 1 ? d.provider : null)),
+    effectiveRefs(d.providers, d.provider, d.provider_kind),
+  );
 }
 
 /**
@@ -52,6 +59,8 @@ export function ttsSupportsLanguage(tts: TtsStatus | null, language: string): bo
  * metadata di sini tidak dapat membuktikannya.
  * `dubbing` adalah manifest yang SUDAH dikonfirmasi GET /dubbing (null bila belum ada/basi).
  * `voice` adalah suara yang benar-benar akan diminta (pilihan pengguna atau bawaan backend).
+ * V0.6 sadar rantai: cukup satu provider yang mendukung bahasa DAN suara ini
+ * sekaligus dan sehat; utama yang mati tidak memblokir selama cadangan sehat.
  */
 export function dubAvailability(args: {
   rec: MediaRecord;
@@ -63,6 +72,7 @@ export function dubAvailability(args: {
 }): Availability {
   const { rec, eff, tts, job, dubbing } = args;
   const target = eff.target_language;
+  const voice = args.voice ?? null;
   if (!eff.translation_enabled) return { canStart: false, reason: 'Terjemahan dimatikan untuk video ini, jadi dubbing tidak dijalankan.' };
   if (!eff.dubbing_enabled) return { canStart: false, reason: 'Dubbing dimatikan untuk video ini. Nyalakan saklar dubbing di atas untuk membuatnya.' };
   if (!rec.transcript) return { canStart: false, reason: 'Buat transkrip dan terjemahan dulu; dubbing memakai hasil terjemahan sebagai bahan.' };
@@ -70,17 +80,24 @@ export function dubAvailability(args: {
   if (!tr) return { canStart: false, reason: `Buat terjemahan ke ${languageLabel(target)} dulu; dubbing memakai hasil terjemahan sebagai bahan.` };
   if (tr.translated_count === 0) return { canStart: false, reason: 'Tidak ada segmen terjemahan yang valid untuk didubbing.' };
   if (!tts) return { canStart: false, reason: 'Memeriksa provider TTS…' };
-  if (!tts.configured) return { canStart: false, reason: tts.reason ?? 'Provider TTS belum dikonfigurasi.' };
-  if (!tts.available) return { canStart: false, reason: tts.reason ?? 'Provider TTS tidak dapat dijangkau.' };
-  if (!ttsSupportsLanguage(tts, target)) return { canStart: false, reason: `Provider TTS tidak mendukung bahasa ${languageLabel(target)}.` };
+  if (!tts.configured || tts.providers.length === 0) return { canStart: false, reason: tts.reason ?? 'Provider TTS belum dikonfigurasi.' };
+  if (!ttsSupportsLanguage(tts, target)) return { canStart: false, reason: `Provider TTS yang terkonfigurasi tidak mendukung bahasa ${languageLabel(target)}.` };
+  const chain = assessChain(tts.providers, (info) => ttsEligible(info, target, voice));
+  if (chain.eligible.length === 0) {
+    return { canStart: false, reason: `Tidak ada satu provider TTS yang mendukung bahasa ${languageLabel(target)} dan suara yang dipilih sekaligus.` };
+  }
   if (job && isActiveJob(job)) return { canStart: false, reason: null };
-  // Persis aturan 409 backend: hasil selesai untuk provider+suara yang sama tidak dibuat ulang
-  // (kecuali treknya hilang padahal ada segmen yang berhasil). Suara lain tetap boleh dibuat.
-  if (dubbing && tts.provider && dubbing.provider === tts.provider.id && dubbing.voice === (args.voice ?? null) && dubbingFinished(dubbing)) {
+  // Persis aturan 409 backend v0.6: manifest segar yang sudah selesai untuk suara
+  // yang sama tetap selesai walau rantai nyata berubah (sidik jari tidak memuat
+  // rantai), kecuali treknya hilang padahal ada segmen yang berhasil. Yang
+  // membedakannya hanya mock lawan nyata, yang tidak pernah dicampur: hasil
+  // tiruan boleh diganti provider nyata dan sebaliknya, tanpa menghapus dulu.
+  if (dubbing && dubbing.voice === voice && dubbingFinished(dubbing) && sameMockness(effectiveRefs(dubbing.providers, dubbing.provider, dubbing.provider_kind), chainRefs(tts.providers))) {
     const c = dubbingCounts(dubbing);
     if (c.ok === 0 || dubbing.track_file) return { canStart: false, reason: 'Dubbing ke bahasa ini sudah ada. Hapus dulu untuk membuat ulang.' };
   }
-  return { canStart: true, reason: null };
+  if (!chain.usable) return { canStart: false, reason: chainDownReason(chain.eligible, tts.reason ?? 'Provider TTS tidak dapat dijangkau.') };
+  return { canStart: true, reason: null, note: chain.note };
 }
 
 export interface AudioPlan {
@@ -126,7 +143,11 @@ export function planAudio(args: {
 /** Ringkasan satu baris hasil dubbing untuk UI (dari manifest terkonfirmasi). */
 export function dubbingSummary(d: Dubbing): string {
   const c = dubbingCounts(d);
-  const base = `${c.ok} dari ${c.total} segmen didubbing ke ${languageLabel(d.target_language)} (${d.provider}${d.voice ? `, suara ${d.voice}` : ''})`;
+  // Provider yang disebut adalah penghasil segmennya, bukan utama kepala berkas:
+  // `provider_kind` skema 2 pun hanya batas atas, bukan provenans segmen.
+  const producers = dubbingProvenance(d);
+  const who = producers.length > 0 ? producers.map((p) => p.id).join(' + ') : d.provider;
+  const base = `${c.ok} dari ${c.total} segmen didubbing ke ${languageLabel(d.target_language)} (${who}${d.voice ? `, suara ${d.voice}` : ''})`;
   const extra = [
     c.unsyncable > 0 ? `${c.unsyncable} tidak muat di slotnya` : null,
     c.failed > 0 ? `${c.failed} gagal` : null,

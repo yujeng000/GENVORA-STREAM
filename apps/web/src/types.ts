@@ -36,6 +36,14 @@ export type Dubbing = S['Dubbing'];
 export type DubbedSegment = S['DubbedSegment'];
 export type DubbedSegmentStatus = S['DubbedSegmentStatus'];
 export type DubbingInfo = S['DubbingInfo'];
+export type ProviderKind = S['ProviderKind'];
+export type ProviderRef = S['ProviderRef'];
+export type TranslationProviderStatus = S['TranslationProviderStatus'];
+export type TtsProviderStatus = S['TtsProviderStatus'];
+export type ProvidersResponse = S['ProvidersResponse'];
+export type ProviderAttempt = S['ProviderAttempt'];
+export type JobPage = S['JobPage'];
+export type JobCounts = S['JobCounts'];
 
 /** Dapat diputar browser: file asli kompatibel, atau salinan hasil konversi sudah siap. */
 export const isPlayable = (m: MediaRecord): boolean => m.browser_playable || m.playback_file !== null;

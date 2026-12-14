@@ -43,6 +43,10 @@ export function JobsProvider({ children }: { children: ReactNode }) {
         /* abaikan event rusak */
       }
     });
+    // Backend mengirim `resync` ({skipped}) bila klien ini tertinggal dari
+    // siaran SSE: daftar di sini tidak lagi lengkap, jadi ambil ulang seluruhnya
+    // alih-alih menebak event yang hilang.
+    es.addEventListener('resync', () => load());
     return () => {
       closed = true;
       es.close();

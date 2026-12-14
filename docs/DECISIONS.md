@@ -1,6 +1,6 @@
 # Keputusan Arsitektur (ADR ringkas)
 
-Status: **revisi 1, diperbarui saat v0.5** (dubbing disesuaikan ke baseline v0.4 `b537faa`; lihat `docs/V0.5-B537FAA-REPORT.md`). Boleh diubah, tetapi ubah di sini dan di README sekaligus.
+Status: **revisi 1, diperbarui saat v0.6** (Provider Manager di atas `32b7211`; lihat `V0.6-RELEASE-NOTES.md`). Boleh diubah, tetapi ubah di sini dan di README sekaligus.
 
 | # | Keputusan | Alasan | Ditinjau ulang |
 |---|---|---|---|
@@ -50,6 +50,12 @@ Status: **revisi 1, diperbarui saat v0.5** (dubbing disesuaikan ke baseline v0.4
 | 44 | TTS: trait Rust `TtsProvider`; `mock` = nada sinus tiruan yang ditandai jujur, `local` = adapter HTTP loopback berprotokol proyek (`GET /health`, `POST /synthesize` -> byte audio), non-loopback opt-in, mati tanpa konfigurasi | Tidak ada engine lokal terpasang di lingkungan pengembangan; model besar/cloud berbayar tidak diizinkan tanpa persetujuan. Mock membuktikan pipeline tanpa mengklaim suara; local diuji stub saja | Pilih engine nyata setelah evaluasi kualitas/lisensi/biaya |
 | 45 | Status job tetap `queued/running/succeeded/failed/cancelled`; `succeeded` adalah "completed". Job `dub` tanpa migrasi DB; manifest JSON + ringkasan meta.json; sidik jari terjemahan+provider+suara | Konsisten DECISIONS #5/#22/#32; `jobs.kind` TEXT tanpa CHECK; hasil basi tidak disajikan | - |
 | 46 | Hasil parsial dubbing selalu disimpan dan trek dibangun dari segmen ok; retry hanya failed/pending; `unsyncable`/`skipped` bukan kegagalan job; override per video ditambah `dubbing_enabled` | Cermin prinsip terjemahan #36; pengguna tetap dapat menonton bagian yang berhasil | - |
+
+| 47 | v0.6: rantai provider hanya terjemahan/TTS lewat env terurut `*_PROVIDERS` + env per provider; env tunggal lama persis kompatibel, konflik/ganda/asing/mock-campuran gagal cepat; `local2` instans kedua adapter TTS yang sama | Tanpa dependensi/provider cloud baru; mock tidak boleh menyamar sebagai cadangan nyata; konfigurasi tetap di server, tanpa form rahasia UI | Pilihan provider dari UI bila ada kebutuhan dan desain rahasia yang aman |
+| 48 | Retry hanya `Unavailable` (bawaan 1, clamp 0-3, backoff digandakan); timeout/rejected/invalid fallback tanpa retry sama; semaphore 1 per provider; circuit per job 3 percobaan gagal berturut-turut | Menghindari retry berlapis dan membebani mesin lokal; circuit global akan menghukum job lain | Delayed auto job retry ditunda agar tidak bertumpuk dengan retry provider |
+| 49 | Berkas hasil skema 2 dengan provenans per segmen; v1 terbaca/dilanjutkan; sidik jari dubbing v2 = isi+suara, bukan rantai/header | Hasil campuran harus jujur asal-usulnya; mengganti rantai tidak membuang cache yang masih berlaku | Downgrade skema/DB tidak didukung |
+| 50 | Riwayat percobaan di SQLite migrasi 0003, retensi 5000, tanpa teks/URL/key; health paralel cache ~5 detik dan tidak dicatat; biaya/kuota tidak dikarang | Pemantauan nyata tanpa membocorkan isi/rahasia | Prometheus/cache generik/TTL bila kebutuhan nyata |
+| 51 | Daftar job: aktif lebih dulu (running, queued terlama), lalu selesai terbaru, dengan filter/pagination/total; SSE tertinggal menerima `resync` | Job antre lama tidak hilang dari halaman pertama; event hilang tidak dapat direkonstruksi | Prioritas job/dedupe konten/riwayat tontonan ditunda |
 
 Catatan penyesuaian v0.5 ke baseline `b537faa`: keputusan dubbing sebelumnya bernomor #39–#43 di
 ZIP v0.5-merged (baseline lama); di repo ini #39–#41 sudah dipakai mesin terjemahan lokal,

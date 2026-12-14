@@ -1,4 +1,5 @@
-//! Translation Engine v0.4: antarmuka provider yang modular + validasi di sekitarnya.
+//! Translation Engine: antarmuka provider yang modular + validasi di sekitarnya (v0.4),
+//! rantai provider terurut dengan retry/fallback/circuit/riwayat (v0.6).
 //!
 //! Provider hanya tahu cara menerjemahkan satu *batch* teks. Semua hal lain (batas panjang,
 //! timeout, validasi hasil kosong/tidak valid, pemetaan hasil ke segmen) dijaga di sini agar
@@ -12,9 +13,20 @@ pub mod llm;
 pub mod mock;
 pub mod ollama;
 
-use crate::{config::TranslationConfig, options::valid_language, transcript::clean_text};
+use crate::{
+    config::{Secret, TranslationConfig, TranslationProviderConfig},
+    options::valid_language,
+    providers::{self, CallResult, HealthCache, ProviderRef, ProviderSession, ProviderStatus},
+    transcript::clean_text,
+};
 use serde::{Deserialize, Serialize};
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio_util::sync::CancellationToken;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -76,6 +88,28 @@ impl std::fmt::Display for ProviderError {
     }
 }
 
+impl ProviderError {
+    pub fn class(&self) -> &'static str {
+        match self {
+            ProviderError::Unavailable(_) => "unavailable",
+            ProviderError::Rejected(_) => "rejected",
+            ProviderError::Invalid(_) => "invalid",
+            ProviderError::Timeout => "timeout",
+        }
+    }
+    /// Pesan provider tanpa key, teks segmen, dan URL (lihat `providers::scrub`).
+    pub fn scrubbed(self, secret: Option<&Secret>, texts: &[String]) -> Self {
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let clean = |m: String| providers::scrub(&m, secret, &texts);
+        match self {
+            ProviderError::Unavailable(m) => ProviderError::Unavailable(clean(m)),
+            ProviderError::Rejected(m) => ProviderError::Rejected(clean(m)),
+            ProviderError::Invalid(m) => ProviderError::Invalid(clean(m)),
+            ProviderError::Timeout => ProviderError::Timeout,
+        }
+    }
+}
+
 pub trait TranslationProvider: Send + Sync {
     fn info(&self) -> &ProviderInfo;
     /// Hasil HARUS sepanjang `req.texts` dan berurutan sama. Engine memeriksanya.
@@ -86,17 +120,55 @@ pub trait TranslationProvider: Send + Sync {
     }
 }
 
-/// Membangun provider dari konfigurasi. `None` = terjemahan tidak dikonfigurasi.
-pub fn build_provider(cfg: &TranslationConfig) -> Result<Option<Arc<dyn TranslationProvider>>, String> {
-    match cfg.provider.as_deref() {
-        None => Ok(None),
-        Some("mock") => Ok(Some(Arc::new(mock::MockProvider::new()))),
-        Some("hymt3") => Ok(Some(Arc::new(hymt3::HyMt3::new(cfg)?))),
-        Some("nllb") => Ok(Some(Arc::new(libretranslate::LibreTranslate::with_identity(cfg, "nllb", "NLLB-200 distilled 600M (lokal)", false, "http://127.0.0.1:8082")?))),
-        Some("ollama") => Ok(Some(Arc::new(ollama::Ollama::new(cfg)?))),
-        Some("libretranslate") => Ok(Some(Arc::new(libretranslate::LibreTranslate::new(cfg)?))),
-        Some(other) => Err(format!("GENVORA_TRANSLATION_PROVIDER tidak dikenal: {other:?} (pilihan: hymt3, nllb, ollama, libretranslate; mock hanya untuk pengujian)")),
+/// Bentuk per-provider dari konfigurasi tunggal lama (untuk konstruktor adapter lama).
+pub fn single_config(cfg: &TranslationConfig, id: &str) -> TranslationProviderConfig {
+    TranslationProviderConfig {
+        id: id.into(),
+        url: cfg.url.clone(),
+        api_key: cfg.api_key.clone(),
+        model: cfg.model.clone(),
+        timeout_secs: cfg.timeout_secs,
+        allow_remote: cfg.allow_remote,
+        env_prefix: "GENVORA_TRANSLATION".into(),
     }
+}
+
+fn build_one(cfg: &TranslationProviderConfig) -> Result<Arc<dyn TranslationProvider>, String> {
+    Ok(match cfg.id.as_str() {
+        "mock" => Arc::new(mock::MockProvider::new()),
+        "hymt3" => Arc::new(hymt3::HyMt3::from_provider(cfg)?),
+        "nllb" => Arc::new(libretranslate::LibreTranslate::with_identity(cfg, "NLLB-200 distilled 600M (lokal)", false, "http://127.0.0.1:8082")?),
+        "ollama" => Arc::new(ollama::Ollama::from_provider(cfg)?),
+        "libretranslate" => Arc::new(libretranslate::LibreTranslate::with_identity(cfg, "LibreTranslate (kompatibel)", true, "http://127.0.0.1:5000")?),
+        other => return Err(format!("provider terjemahan tidak dikenal: {other:?}")),
+    })
+}
+
+/// Membangun satu provider dari konfigurasi tunggal. `None` = tidak dikonfigurasi.
+/// Rantai lebih dari satu harus lewat [`build_chain`], tidak diam-diam dipotong.
+pub fn build_provider(cfg: &TranslationConfig) -> Result<Option<Arc<dyn TranslationProvider>>, String> {
+    let chain = cfg.resolved()?;
+    match chain.len() {
+        0 => Ok(None),
+        1 => Ok(Some(build_one(&chain[0])?)),
+        _ => Err("rantai terjemahan lebih dari satu provider; gunakan build_chain".into()),
+    }
+}
+
+/// Membangun seluruh rantai terurut. Satu provider salah konfigurasi menggagalkan
+/// semuanya (gagal cepat), bukan diam-diam mengurangi rantai.
+pub fn build_chain(cfg: &TranslationConfig) -> Result<Option<Vec<TranslationNode>>, String> {
+    let chain = cfg.resolved()?;
+    if chain.is_empty() {
+        return Ok(None);
+    }
+    let mut nodes = Vec::with_capacity(chain.len());
+    for c in &chain {
+        let mut node = TranslationNode::new(build_one(c)?, Duration::from_secs(c.timeout_secs));
+        node.secret = c.api_key.clone();
+        nodes.push(node);
+    }
+    Ok(Some(nodes))
 }
 
 /// Validasi satu hasil terjemahan. Mengembalikan teks yang sudah dirapikan.
@@ -130,68 +202,217 @@ pub fn plan_batches(lens: &[usize], max_items: usize, max_chars: usize) -> Vec<V
     out
 }
 
-pub struct TranslationEngine {
+/// Satu provider dalam rantai: timeout sendiri, satu panggilan pada satu waktu
+/// (semaphore 1), dan cache health sendiri.
+#[derive(Clone)]
+pub struct TranslationNode {
     provider: Arc<dyn TranslationProvider>,
     timeout: Duration,
+    gate: Arc<tokio::sync::Semaphore>,
+    secret: Option<Secret>,
+    health: HealthCache,
 }
 
-impl TranslationEngine {
+impl TranslationNode {
     pub fn new(provider: Arc<dyn TranslationProvider>, timeout: Duration) -> Self {
-        Self { provider, timeout }
+        Self { provider, timeout, gate: Arc::new(tokio::sync::Semaphore::new(1)), secret: None, health: HealthCache::default() }
     }
-
     pub fn info(&self) -> &ProviderInfo {
         self.provider.info()
     }
-
-    pub async fn health(&self) -> Result<(), ProviderError> {
-        match tokio::time::timeout(Duration::from_millis(2500), self.provider.health()).await {
-            Ok(r) => r,
-            Err(_) => Err(ProviderError::Timeout),
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+    pub fn provider_ref(&self) -> ProviderRef {
+        ProviderRef::new(&self.info().id, &self.info().name, self.info().kind)
+    }
+    /// Apakah provider ini dapat menerima satu teks sebesar ini sama sekali.
+    pub fn fits(&self, chars: usize) -> bool {
+        chars <= MAX_INPUT_CHARS && chars <= self.info().max_batch_chars.max(1)
+    }
+    pub fn eligible(&self, source: &str, target: &str) -> bool {
+        let info = self.info();
+        if source == crate::options::AUTO && !info.supports_auto_detect {
+            return false;
         }
+        info.languages.is_empty()
+            || [source, target].iter().all(|l| {
+                let primary = l.split('-').next().unwrap_or(l);
+                *l == crate::options::AUTO || info.languages.iter().any(|x| x == l || x == primary)
+            })
     }
 
-    /// Bahasa sumber/tujuan harus valid dan didukung provider.
-    pub fn check_languages(&self, source: &str, target: &str) -> Result<(), String> {
-        let info = self.info();
-        if source == crate::options::AUTO {
-            if !info.supports_auto_detect {
-                return Err(format!("Provider {} tidak mendukung deteksi bahasa otomatis; pilih bahasa sumber.", info.name));
+    async fn health(&self) -> (u64, Result<(), String>) {
+        let (provider, secret) = (self.provider.clone(), self.secret.clone());
+        self.health
+            .get_or_check(move || async move {
+                match tokio::time::timeout(providers::HEALTH_TIMEOUT, provider.health()).await {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(e)) => Err(providers::scrub(&e.to_string(), secret.as_ref(), &[])),
+                    Err(_) => Err(ProviderError::Timeout.to_string()),
+                }
+            })
+            .await
+    }
+
+    /// Satu panggilan fisik (tanpa retry/circuit/riwayat). `None` = dibatalkan
+    /// saat antre semaphore atau saat provider bekerja.
+    async fn translate_once(&self, texts: &[String], source: &str, target: &str, cancel: Option<&CancellationToken>) -> Option<(Result<Vec<Result<String, String>>, ProviderError>, Duration)> {
+        let _permit = providers::cancellable(cancel, self.gate.acquire()).await?.ok()?;
+        let started = Instant::now();
+        let req = TranslateRequest { texts, source, target };
+        let out = providers::cancellable(cancel, tokio::time::timeout(self.timeout, self.provider.translate(req))).await?;
+        let result = match out {
+            Err(_) => Err(ProviderError::Timeout),
+            Ok(Err(e)) => Err(e),
+            Ok(Ok(out)) if out.len() != texts.len() => Err(ProviderError::Invalid(format!("jumlah hasil ({}) berbeda dengan jumlah teks ({})", out.len(), texts.len()))),
+            Ok(Ok(out)) => Ok(texts.iter().zip(out).map(|(src, o)| validate_translation(src, &o)).collect()),
+        };
+        Some((result, started.elapsed()))
+    }
+}
+
+pub struct TranslationEngine {
+    nodes: Vec<TranslationNode>,
+    retries: u32,
+    backoff: Duration,
+}
+
+impl TranslationEngine {
+    /// Konstruktor tunggal lama (v0.4): rantai satu provider.
+    pub fn new(provider: Arc<dyn TranslationProvider>, timeout: Duration) -> Self {
+        Self { nodes: vec![TranslationNode::new(provider, timeout)], retries: 1, backoff: Duration::from_millis(1000) }
+    }
+
+    /// Rantai terurut (utama lebih dulu). Aturannya sama dengan konfigurasi:
+    /// tidak kosong, id unik, mock tidak campur nyata.
+    pub fn chain(nodes: Vec<TranslationNode>, retries: u32, backoff: Duration) -> Result<Self, String> {
+        providers::validate_chain(&nodes.iter().map(TranslationNode::provider_ref).collect::<Vec<_>>(), "terjemahan")?;
+        Ok(Self { nodes, retries: retries.clamp(0, 3), backoff: backoff.min(Duration::from_secs(10)) })
+    }
+
+    pub fn with_retry_policy(mut self, retries: u32, backoff: Duration) -> Self {
+        self.retries = retries.clamp(0, 3);
+        self.backoff = backoff.min(Duration::from_secs(10));
+        self
+    }
+
+    /// Provider utama (prioritas 1), untuk field `provider` lama di API/berkas.
+    pub fn info(&self) -> &ProviderInfo {
+        self.nodes[0].info()
+    }
+    pub fn nodes(&self) -> &[TranslationNode] {
+        &self.nodes
+    }
+    pub fn refs(&self) -> Vec<ProviderRef> {
+        self.nodes.iter().map(TranslationNode::provider_ref).collect()
+    }
+    pub fn retries(&self) -> u32 {
+        self.retries
+    }
+
+    /// Health semua provider secara paralel, masing-masing dari cache ~5 detik.
+    /// Health tidak masuk riwayat percobaan.
+    pub async fn health_all(&self) -> Vec<ProviderStatus<ProviderInfo>> {
+        let mut set = tokio::task::JoinSet::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let node = node.clone();
+            set.spawn(async move {
+                let (checked_at, health) = node.health().await;
+                ProviderStatus::new(i, checked_at, health, node.timeout(), node.info().clone())
+            });
+        }
+        let mut out = Vec::new();
+        while let Some(r) = set.join_next().await {
+            if let Ok(s) = r {
+                out.push(s);
             }
-        } else if !valid_language(source) {
+        }
+        out.sort_by_key(|s| s.priority);
+        out
+    }
+
+    /// Indeks provider yang layak untuk pasangan bahasa ini, dalam urutan prioritas.
+    pub fn eligible(&self, source: &str, target: &str) -> Vec<usize> {
+        self.nodes.iter().enumerate().filter(|(_, n)| n.eligible(source, target)).map(|(i, _)| i).collect()
+    }
+
+    /// Kode bahasa harus valid dan minimal satu provider dalam rantai mendukungnya.
+    pub fn check_languages(&self, source: &str, target: &str) -> Result<(), String> {
+        if source != crate::options::AUTO && !valid_language(source) {
             return Err("Kode bahasa sumber tidak valid".into());
         }
         if !valid_language(target) {
             return Err("Kode bahasa tujuan tidak valid".into());
         }
-        if !info.languages.is_empty() {
-            for l in [source, target] {
-                let primary = l.split('-').next().unwrap_or(l);
-                if l != crate::options::AUTO && !info.languages.iter().any(|x| x == l || x == primary) {
-                    return Err(format!("Provider {} tidak mendukung bahasa {l}.", info.name));
-                }
+        if self.eligible(source, target).is_empty() {
+            if source == crate::options::AUTO && !self.nodes.iter().any(|n| n.info().supports_auto_detect) {
+                return Err("Tidak ada provider terjemahan yang mendukung deteksi bahasa otomatis; pilih bahasa sumber.".into());
             }
+            return Err(format!("Provider terjemahan yang terkonfigurasi tidak mendukung bahasa {source} ke {target}."));
         }
         Ok(())
     }
 
-    /// Menerjemahkan satu batch. Hasil per teks divalidasi terpisah: satu hasil buruk tidak
-    /// menggagalkan yang lain. `Err` berarti seluruh batch gagal (provider/timeout/kontrak).
-    pub async fn translate_batch(&self, texts: &[String], source: &str, target: &str) -> Result<Vec<Result<String, String>>, ProviderError> {
-        let info = self.info();
+    fn check_batch(&self, node: &TranslationNode, texts: &[String]) -> Result<(), ProviderError> {
+        let info = node.info();
         let total: usize = texts.iter().map(|t| t.chars().count()).sum();
-        if texts.is_empty() || texts.len() > info.max_batch_items || total > info.max_batch_chars || texts.iter().any(|t| t.chars().count() > MAX_INPUT_CHARS) {
+        if texts.is_empty() || texts.len() > info.max_batch_items.max(1) || total > info.max_batch_chars.max(1) || texts.iter().any(|t| t.chars().count() > MAX_INPUT_CHARS) {
             return Err(ProviderError::Invalid("batch melebihi batas yang diizinkan".into()));
         }
-        let req = TranslateRequest { texts, source, target };
-        let out = match tokio::time::timeout(self.timeout, self.provider.translate(req)).await {
-            Err(_) => return Err(ProviderError::Timeout),
-            Ok(r) => r?,
-        };
-        if out.len() != texts.len() {
-            return Err(ProviderError::Invalid(format!("jumlah hasil ({}) berbeda dengan jumlah teks ({})", out.len(), texts.len())));
+        Ok(())
+    }
+
+    /// Satu panggilan ke provider utama tanpa retry/fallback (jalur lama/test).
+    /// Hasil per teks divalidasi terpisah: satu hasil buruk tidak menggagalkan yang lain.
+    pub async fn translate_batch(&self, texts: &[String], source: &str, target: &str) -> Result<Vec<Result<String, String>>, ProviderError> {
+        let node = &self.nodes[0];
+        self.check_batch(node, texts)?;
+        node.translate_once(texts, source, target, None).await.expect("tanpa token pembatalan tidak dapat dibatalkan").0
+    }
+
+    /// Panggilan job ke satu provider: circuit dicek, `Unavailable` di-retry
+    /// sampai batas dengan backoff (timeout/rejected/invalid TIDAK di-retry di
+    /// provider yang sama — pemanggil yang fallback), dan tiap percobaan dicatat.
+    /// Batch yang melanggar batas adalah kesalahan pemanggil, bukan panggilan
+    /// provider: dikembalikan tanpa riwayat dan tanpa menyentuh circuit.
+    pub async fn call_batch(
+        &self,
+        session: &ProviderSession,
+        node_index: usize,
+        texts: &[String],
+        source: &str,
+        target: &str,
+        cancel: &CancellationToken,
+    ) -> CallResult<Vec<Result<String, String>>, ProviderError> {
+        let node = &self.nodes[node_index];
+        if let Err(e) = self.check_batch(node, texts) {
+            return CallResult::Done(Err(e));
         }
-        Ok(texts.iter().zip(out).map(|(src, o)| validate_translation(src, &o)).collect())
+        if session.circuit_open(&node.info().id) {
+            return CallResult::CircuitOpen;
+        }
+        let mut attempt = 1;
+        loop {
+            let Some((result, duration)) = node.translate_once(texts, source, target, Some(cancel)).await else {
+                return CallResult::Cancelled;
+            };
+            let result = result.map_err(|e| e.scrubbed(node.secret.as_ref(), texts));
+            let (class, succeeded, error) = match &result {
+                Ok(items) => (None, items.iter().filter(|i| i.is_ok()).count() as u32, None),
+                Err(e) => (Some(e.class()), 0, Some(e.to_string())),
+            };
+            session.record(&node.info().id, attempt, class, texts.len() as u32, succeeded, duration, error).await;
+            match result {
+                Err(ProviderError::Unavailable(_)) if attempt <= self.retries && !session.circuit_open(&node.info().id) => {
+                    if providers::cancellable(Some(cancel), tokio::time::sleep(providers::backoff_delay(self.backoff, attempt))).await.is_none() {
+                        return CallResult::Cancelled;
+                    }
+                    attempt += 1;
+                }
+                other => return CallResult::Done(other),
+            }
+        }
     }
 }
 

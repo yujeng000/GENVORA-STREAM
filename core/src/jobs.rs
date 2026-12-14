@@ -30,7 +30,7 @@ impl JobKind {
             JobKind::Dub => "dub",
         }
     }
-    fn parse(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "prepare_playback" => Some(JobKind::PreparePlayback),
             "transcribe" => Some(JobKind::Transcribe),
@@ -62,7 +62,7 @@ impl JobStatus {
             JobStatus::Cancelled => "cancelled",
         }
     }
-    fn parse(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "queued" => JobStatus::Queued,
             "running" => JobStatus::Running,
@@ -183,11 +183,49 @@ impl JobManager {
     }
 
     pub async fn list(&self, limit: u32) -> Result<Vec<Job>, ApiError> {
+        Ok(self.list_page(limit, 0, None, None).await?.0)
+    }
+
+    /// Satu halaman job + total yang cocok dengan saringan.
+    ///
+    /// Urutan (v0.6, disengaja): job AKTIF selalu lebih dulu — `running`, lalu
+    /// `queued` dari yang paling lama menunggu — baru job selesai dari yang
+    /// terbaru. Dengan urutan lama (terbaru dulu) job antre lama dapat hilang
+    /// dari halaman pertama begitu riwayat melewati batas; sekarang tidak,
+    /// selama job aktif sendiri muat dalam `limit`.
+    pub async fn list_page(&self, limit: u32, offset: u32, status: Option<JobStatus>, kind: Option<JobKind>) -> Result<(Vec<Job>, u64), ApiError> {
+        let (status, kind) = (status.map(|s| s.as_str().to_string()), kind.map(|k| k.as_str().to_string()));
         self.db
             .call(move |c| {
-                let mut st = c.prepare(&format!("SELECT {COLS} FROM jobs WHERE {KNOWN_KINDS} ORDER BY created_at DESC, rowid DESC LIMIT ?1"))?;
-                let rows = st.query_map([limit], row_to_job)?.collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok(rows)
+                let filter = format!("{KNOWN_KINDS} AND (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR kind = ?2)");
+                let total: i64 = c.query_row(&format!("SELECT COUNT(*) FROM jobs WHERE {filter}"), rusqlite::params![status, kind], |r| r.get(0))?;
+                let mut st = c.prepare(&format!(
+                    "SELECT {COLS} FROM jobs WHERE {filter} \
+                     ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, \
+                              CASE WHEN status IN ('running','queued') THEN created_at ELSE -created_at END, \
+                              CASE WHEN status IN ('running','queued') THEN rowid ELSE -rowid END \
+                     LIMIT ?3 OFFSET ?4"
+                ))?;
+                let rows = st.query_map(rusqlite::params![status, kind, limit, offset], row_to_job)?.collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok((rows, total.max(0) as u64))
+            })
+            .await
+    }
+
+    /// Jumlah job dikenal per status (halaman pemantauan provider).
+    pub async fn counts(&self) -> Result<std::collections::HashMap<String, u64>, ApiError> {
+        self.db
+            .call(move |c| {
+                let mut out: std::collections::HashMap<String, u64> =
+                    ["queued", "running", "succeeded", "failed", "cancelled"].iter().map(|s| (s.to_string(), 0)).collect();
+                let mut st = c.prepare(&format!("SELECT status, COUNT(*) FROM jobs WHERE {KNOWN_KINDS} GROUP BY status"))?;
+                let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                for (status, n) in rows {
+                    if let Some(v) = out.get_mut(&status) {
+                        *v = n.max(0) as u64;
+                    }
+                }
+                Ok(out)
             })
             .await
     }

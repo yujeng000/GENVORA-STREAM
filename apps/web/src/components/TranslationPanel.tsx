@@ -1,15 +1,18 @@
 import { useState } from 'react';
 import { applyOverrides, hasOverrides, LANGUAGES, languageLabel, SOURCE_LANGUAGES, SUBTITLE_MODES, setOverride, sourceLabel } from '../lib/options';
 import { progressLabel } from '../lib/jobs';
-import { translateAvailability, translationFor, translationSummary } from '../lib/translation';
+import { translateAvailability, translationFor, translationProvenance, translationSummary } from '../lib/translation';
+import { effectiveRefs, hasRemote, isMockChain, isMockRef, mixedProvenanceNote } from '../lib/providers';
 import { api } from '../services/api';
-import type { Job, MediaRecord, SubtitleMode, TranslationStatus, VideoOverrides, VideoSettingsResponse } from '../types';
+import type { Job, MediaRecord, SubtitleMode, Translation, TranslationStatus, VideoOverrides, VideoSettingsResponse } from '../types';
 
 interface Props {
   rec: MediaRecord;
   settings: VideoSettingsResponse | null;
   provider: TranslationStatus | null;
   job: Job | undefined;
+  /** Manifest terjemahan terkonfirmasi bila sudah dimuat pemanggil, untuk provenans segmen yang sebenarnya. */
+  translation?: Translation | null;
   saving?: boolean;
   /** Galat pengaturan atau aksi (ditampilkan apa adanya). */
   error?: string | null;
@@ -23,7 +26,7 @@ interface Props {
 const FOLLOW = '__follow__';
 
 /** Pengaturan terjemahan per video + status/aksi job. Presentasional: seluruh state datang dari props. */
-export function TranslationPanel({ rec, settings, provider, job, saving, error, onSave, onTranslate, onCancel, onRetry, onDelete }: Props) {
+export function TranslationPanel({ rec, settings, provider, job, translation: givenTranslation, saving, error, onSave, onTranslate, onCancel, onRetry, onDelete }: Props) {
   const [confirming, setConfirming] = useState(false);
   if (!settings) return <section className="tr-panel" aria-label="Terjemahan"><p className="muted">Memuat pengaturan video…</p>{error && <p className="alert" role="alert">{error}</p>}</section>;
 
@@ -35,7 +38,11 @@ export function TranslationPanel({ rec, settings, provider, job, saving, error, 
   const active = job?.status === 'queued' || job?.status === 'running';
   const pct = Math.round((job?.progress ?? 0) * 100);
   const failed = job && (job.status === 'failed' || job.status === 'cancelled');
-  const mock = provider?.provider?.kind === 'mock';
+  const mock = !!provider && isMockChain(provider.providers);
+  // Bahasa/video bisa baru saja berganti sebelum manifest lama dibersihkan pemanggil.
+  const translation = givenTranslation && givenTranslation.video_id === rec.id && givenTranslation.target_language === eff.target_language ? givenTranslation : null;
+  const mockResult = !!info && effectiveRefs(info.providers, info.provider).some(isMockRef);
+  const mixed = translation ? mixedProvenanceNote(translationProvenance(translation)) : null;
 
   const transSel = overrides.translation_enabled == null ? FOLLOW : overrides.translation_enabled ? 'on' : 'off';
   const globalEffective = applyOverrides(global, null);
@@ -122,7 +129,12 @@ export function TranslationPanel({ rec, settings, provider, job, saving, error, 
           Provider yang aktif adalah <strong>tiruan</strong> (untuk uji coba). Hasilnya bukan terjemahan sungguhan.
         </p>
       )}
-      {provider?.provider?.kind === 'remote' && <p className="muted">Provider berjalan di host lain: teks transkrip dikirim lewat jaringan.</p>}
+      {!mock && mockResult && (
+        <p className="alert" role="status">
+          Hasil terjemahan yang ada dibuat provider <strong>tiruan</strong>, jadi bukan terjemahan sungguhan.
+        </p>
+      )}
+      {provider && hasRemote(provider.providers) && <p className="muted">Ada provider terjemahan di host lain dalam rantai: teks transkrip dikirim lewat jaringan bila provider itu yang dipakai.</p>}
 
       {active && job && (
         <div className="prepare" aria-live="polite">
@@ -153,6 +165,7 @@ export function TranslationPanel({ rec, settings, provider, job, saving, error, 
             {info ? 'Terjemahkan ulang yang belum selesai' : 'Terjemahkan'}
           </button>
           {avail.reason && <span className="muted">{avail.reason}</span>}
+          {avail.canStart && avail.note && <span className="muted">{avail.note}</span>}
         </div>
       )}
 
@@ -160,7 +173,7 @@ export function TranslationPanel({ rec, settings, provider, job, saving, error, 
         <div className="tr-result" role="status">
           <span>
             {job?.status === 'succeeded' && !failed ? 'Selesai. ' : ''}
-            {translationSummary(info)}.
+            {translationSummary(info, translation)}.{mixed ? ` ${mixed}` : ''}
           </span>
           <span className="tp-actions">
             <a className="btn" href={api.subtitleUrl(rec.id, 'srt', 'translated', info.target_language, info.updated_at)} download>

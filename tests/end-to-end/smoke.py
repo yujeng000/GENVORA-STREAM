@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Test E2E browser (Playwright + Chromium) untuk v0.5 (mencakup v0.1-v0.4).
+"""Test E2E browser (Playwright + Chromium) untuk v0.6 (mencakup v0.1-v0.5).
 
 Fase A (tanpa kata sandi): saklar terjemahan/dubbing, upload tus (termasuk koneksi diputus di tengah),
 konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, impor dari tautan (yt-dlp palsu), transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
 Fase B (dengan kata sandi): login, sesi bertahan, transkripsi + subtitle di bawah autentikasi, logout.
 Fase C (v0.4, provider terjemahan TIRUAN `mock`): terjemahkan dari UI, subtitle bilingual di video, override per video, bertahan setelah restart.
-Fase D (v0.5, provider TTS TIRUAN `mock` = nada, bukan suara): buat dubbing dari UI, putar trek dubbing yang disinkronkan, kembali ke audio asli, bertahan setelah reload, hapus.
+Fase D (v0.5, provider TTS TIRUAN `mock` = nada, bukan suara): buat dubbing dari UI, putar trek dubbing yang disinkronkan, kembali ke audio asli, bertahan setelah reload, hapus; lalu v0.6: halaman Provider (rantai mock ditandai tiruan, riwayat percobaan, saringan jenis) dan saringan riwayat Antrean.
 Mesin transkripsi yang dipakai adalah worker Python sungguhan dalam mode --fake (tanpa model).
 
 Prasyarat: pip install playwright && playwright install chromium; ffmpeg; `npm run build` di apps/web;
@@ -290,7 +290,7 @@ cp '{mp4}' "$out"
         pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
         pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
         vid = pg.url.rstrip("/").split("/")[-1]
-        assert "Dubbing" not in pg.locator(".rail-later").inner_text(), "dubbing bukan lagi fitur menyusul"
+        assert pg.locator(".rail a[href='/providers']").count() == 1, "Provider adalah halaman nyata di navigasi utama"
         pg.wait_for_selector(".dub-panel")
         buat = pg.locator(".dub-panel button:has-text('Buat dubbing')")
         assert buat.is_disabled(), "tanpa transkrip/terjemahan dan saklar mati, dubbing harus nonaktif"
@@ -348,6 +348,22 @@ cp '{mp4}' "$out"
         assert pg.locator(".dub-panel [data-audio='dubbed']").is_disabled()
         assert pg.request.get(BASE + f"/api/media/{vid}/dubbing?lang=id").status == 404
         print("OK 16 dubbing bertahan setelah reload, ada di Antrean, terhapus")
+
+        # 17. v0.6: halaman Provider nyata (mock tetap ditandai tiruan) + riwayat, lalu saringan Antrean
+        pg.click(".rail a[href='/providers']"); pg.wait_for_selector("text=Rantai terjemahan", timeout=15000)
+        pg.wait_for_selector("section[aria-label='Riwayat percobaan provider'] .rows li", timeout=15000)
+        body = pg.locator("main").inner_text()
+        assert "nada tiruan, bukan suara" in body and "bukan terjemahan sungguhan" in body, "mock harus ditandai tiruan"
+        assert "Sehat" in body and "Biaya dan kuota tidak tersedia" in body, "health tampil, biaya tidak dikarang"
+        assert pg.locator("main input").count() == 0, "tidak ada form kunci API"
+        pg.select_option("#history-capability", "tts")
+        pg.wait_for_function("() => { const r = document.querySelector(\"section[aria-label='Riwayat percobaan provider'] .rows\"); return r && r.innerText.includes('TTS') && !r.innerText.includes('Terjemahan ·'); }", timeout=10000)
+        pg.goto(BASE + "/queue"); pg.wait_for_selector("#queue-kind")
+        pg.select_option("#queue-kind", "dub"); pg.select_option("#queue-status", "succeeded")
+        pg.wait_for_selector(".rows-jobs", timeout=10000)
+        assert "Dubbing" in pg.locator(".rows-jobs").inner_text(), "saringan riwayat harus menemukan job dub"
+        assert "Halaman riwayat dari server" in pg.locator("main").inner_text(), "halaman query tidak boleh mengaku langsung"
+        print("OK 17 halaman Provider, riwayat percobaan, saringan Antrean")
         assert not errors, errors
         b.close()
     stop(srv); stop(eng)

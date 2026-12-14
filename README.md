@@ -1,11 +1,11 @@
 # GenVora-Stream
-## Panduan Proyek (revisi 4)
+## Panduan Proyek (revisi 5)
 
 **Konsep:** AI Video Streaming, Translation & Dubbing Platform
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
 **Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Lisensi komponen pihak ketiga (FFmpeg, model Whisper, model TTS) masih perlu diperiksa sebelum rilis.
-**Versi saat ini:** v0.5 (Dubbing), dubbing v0.5 yang disesuaikan ke baseline v0.4 repo `b537faa` (merge v0.4 pengguna + tiga mesin terjemahan lokal): impor video dari URL ke Pustaka (yt-dlp opt-in), relay HLS/MP4 opt-in, transkripsi whisper.cpp bawaan atau faster-whisper cadangan (plus `FakeTranscriber`), terjemahan per segmen (Hy-MT3/NLLB/Ollama/LibreTranslate lokal; `mock` tiruan) dengan subtitle ganda, dan pipeline dubbing per segmen dengan sinkronisasi audio. Batas penting: **tidak ada engine/suara TTS nyata yang dibundel atau teruji** — provider `mock` hanya nada sinus tiruan, dan adapter `local` baru diuji terhadap stub HTTP, bukan engine TTS sungguhan. Lihat [Status v0.5](#status-v05), `V0.5-RELEASE-NOTES.md`, dan `docs/V0.5-TEST-REPORT.md` (angka test di sana adalah **sebelum merge**; verifikasi penyesuaian ini di `docs/V0.5-B537FAA-REPORT.md`). Terjemahan nyata, yt-dlp asli, dan mesin Whisper asli juga belum diuji otomatis.
+**Versi saat ini:** v0.6 (Reliability / Provider Manager) di atas v0.5 `32b7211`: rantai provider terjemahan/TTS terurut dengan retry terbatas, fallback, circuit per job, riwayat percobaan, halaman Provider, dan antrean berfilter/berhalaman, di samping seluruh pipeline v0.5 (impor URL yt-dlp opt-in, relay opt-in, whisper.cpp/faster-whisper, terjemahan per segmen, dubbing per segmen). Batas penting: **tidak ada engine/suara TTS nyata yang dibundel atau teruji** — `mock` hanya nada sinus tiruan (hanya boleh tunggal), `local`/`local2` adapter HTTP ke worker operator yang diuji fake/stub; fallback TTS nyata butuh worker kedua yang berjalan dan suara bisa berganti bila worker berbeda. Lihat [Status v0.6](#status-v06), `V0.6-RELEASE-NOTES.md`, dan `docs/V0.6-TEST-REPORT.md`. Provider/model nyata dan E2E browser nyata belum diuji otomatis.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -165,7 +165,7 @@ Ekspor SRT/VTT dan ekspor video hasil proses adalah **fitur**, bukan mode pemuta
 ## 6. Rancangan UI Web
 
 Halaman v0.1: **Beranda**, **Streaming online**, **Unggah video**, **Pustaka** (riwayat), **Pemutar** (`/watch/:id`), **Pengaturan**.
-Halaman **Subtitle** (v0.3) mendaftar semua video dengan status transkripnya; di halaman **Pemutar** ada panel transkrip (klik segmen untuk melompat, subtitle tampil di video sesuai mode di Pengaturan). Panel **Terjemahan** (v0.4) dan **Dubbing** (v0.5, termasuk pilihan audio Asli/Dubbing) ada di halaman Pemutar. Menyusul: **Provider** (v0.6).
+Halaman **Subtitle** (v0.3) mendaftar semua video dengan status transkripnya; di halaman **Pemutar** ada panel transkrip (klik segmen untuk melompat, subtitle tampil di video sesuai mode di Pengaturan). Panel **Terjemahan** (v0.4) dan **Dubbing** (v0.5, termasuk pilihan audio Asli/Dubbing) ada di halaman Pemutar. Halaman **Provider** (`/providers`, v0.6) menampilkan rantai, health (cache ~5 detik), dan 50 riwayat percobaan terakhir, tanpa form rahasia dan tanpa biaya/kuota (tidak tersedia). Antrean punya saringan dan pagination.
 
 Elemen utama UI adalah panel jalur (audio asli / terjemahan / dubbing) bergaya mixer, tempat tiap jalur bisa dimatikan. UI responsif untuk desktop dan browser HP; tidak ada aplikasi Android native pada ruang lingkup awal.
 
@@ -193,7 +193,7 @@ Rust + Axum, **satu crate** `core/` (modular monolith). Modul sebagai file/modul
 | `db` | SQLite + migrasi berversi | ✅ v0.2 |
 | `translation/` + `translate` + `subtitles` | Provider terjemahan modular, job terjemahan per segmen, subtitle ganda | ✅ v0.4 |
 | `tts/` + `dubbing` + `audiosync` | Antarmuka provider TTS (`mock` nada tiruan, `local` HTTP operator), job dubbing per segmen, sinkronisasi tempo 1,0–1,25x | ✅ v0.5 (tanpa engine suara nyata) |
-| Provider Manager (fallback, prioritas) | Beberapa provider sekaligus, fallback | v0.6 |
+| `providers` (Provider Manager) | Rantai terurut terjemahan/TTS, retry `Unavailable` saja, fallback, circuit per job, riwayat percobaan, health paralel+cache | ✅ v0.6 (fake/stub; suara nyata belum) |
 
 ### AI dan Media Engines (Python)
 Berjalan sebagai **worker HTTP lokal** (hanya loopback) yang dipanggil Job Manager. Yang sudah ada: **`engines/whisper`** (v0.3), worker stdlib Python yang membungkus faster-whisper atau whisper.cpp (`whisper-cli`) — plus `FakeTranscriber` (`--fake`) untuk uji/demo tanpa model — dengan protokol NDJSON (progres, hasil, pembatalan dengan menutup koneksi); lihat `engines/whisper/README.md`. Terjemahan (v0.4) di sisi Rust (modul `translation/` + `translate`; khusus NLLB memakai worker Python `providers/translation/nllb/`); TTS, Dubbing, dan Audio Sync (v0.5) juga di sisi Rust (`tts/`, `dubbing`, `audiosync`); engine TTS nyata, bila ada, adalah worker HTTP milik operator, bukan bagian repo ini. Audio sementara diekstrak oleh FFmpeg di sisi Rust ke `storage/audio/<id>/` lalu **dihapus setelah job selesai** (hemat disk).
@@ -231,8 +231,8 @@ GenVora-Stream/
 ├── apps/web/src/
 │   ├── components/      # Switch, TrackLanes, Player, MediaFacts, PrepareStatus, ImportStatus, TranslationPanel, TranscriptPanel, DubbingPanel
 │   ├── hooks/           # useOptions (saklar), useAuth, useJobs (SSE), useVideoSettings, useTranslationStatus, useTtsStatus
-│   ├── lib/             # format, aturan opsi, logika job/terjemahan/dubbing (+ test)
-│   ├── pages/           # Dashboard, Streaming, Upload, Library, Watch, Queue, Login, Settings, ComingSoon
+│   ├── lib/             # format, aturan opsi, logika job/terjemahan/dubbing/provider (+ test)
+│   ├── pages/           # Dashboard, Streaming, Upload, Library, Watch, Queue, Providers, Login, Settings, NotFound
 │   ├── services/        # klien API, klien tus (resume otomatis)
 │   ├── api-types.gen.ts # DI-GENERATE dari OpenAPI (npm run gen:api)
 │   └── styles/
@@ -240,8 +240,8 @@ GenVora-Stream/
 │   ├── src/             # api, auth, config, db, engine (klien mesin), error, jobs, media, options,
 │   │                    # importer, relay, sources, storage, transcode, transcribe, transcript (SRT/VTT),
 │   │                    # tus, upload, url_guard, worker, translate, translation/ (provider), subtitles,
-│   │                    # tts/ (provider), dubbing, audiosync
-│   └── tests/           # integration test HTTP (api, auth, jobs, tus, sources, import, relay, transcribe, translate, dubbing)
+│   │                    # tts/ (provider), dubbing, audiosync, providers (rantai/riwayat v0.6)
+│   └── tests/           # integration test HTTP (api, auth, jobs, tus, sources, import, relay, transcribe, translate, dubbing, providers)
 ├── engines/
 │   ├── whisper/         # ✅ worker transkripsi: server.py, transcriber.py, tests/
 │   └── translation, subtitle, tts, dubbing, audio-sync, media  (dokumentasi; kode v0.4/v0.5 di core/src/)
@@ -289,7 +289,22 @@ Aturan berlanjut:
 
 ## 11. Pengelolaan Provider
 
-Status: Provider Manager **belum ada** (v0.6); saat ini dipilih satu provider terjemahan lewat `GENVORA_TRANSLATION_PROVIDER` (`hymt3`, `nllb`, `ollama`, `libretranslate`, atau `mock` tiruan) dan satu provider TTS lewat `GENVORA_TTS_PROVIDER` (`mock` nada tiruan atau `local` worker operator), tanpa fallback. Rancangan Provider Manager kelak menyediakan: konfigurasi dan prioritas, health check, timeout dan retry terbatas, fallback, pencatatan error tanpa membocorkan API key, dan indikasi biaya/kuota bila tersedia. Fallback tidak berarti semua provider gratis; API eksternal punya biaya, batas, dan ketentuan sendiri.
+Status v0.6: **ada, untuk terjemahan dan TTS saja** (bukan sumber video). Konfigurasi tunggal lama
+(`GENVORA_TRANSLATION_PROVIDER` / `GENVORA_TTS_PROVIDER`) tetap berlaku persis. Sebagai gantinya,
+`GENVORA_TRANSLATION_PROVIDERS=hymt3,nllb` atau `GENVORA_TTS_PROVIDERS=local,local2` (`local2` =
+worker HTTP kedua) memberi rantai terurut dengan env URL/model/key/timeout/allow-remote per provider
+(lihat `.env.example`); konflik tunggal+rantai, id ganda/asing, dan mock campur nyata ditolak saat
+start — mock hanya boleh tunggal. Retry hanya untuk provider tidak tersedia (bawaan 1, dibatasi 0-3,
+backoff digandakan); timeout/ditolak/tidak valid langsung fallback ke provider layak berikutnya.
+Satu panggilan per provider pada satu waktu, circuit per job setelah 3 percobaan gagal berturut-turut,
+health paralel dengan cache sekitar 5 detik (status bisa tertinggal sesaat), dan riwayat percobaan
+SQLite (migrasi 0003, 5000 baris terbaru) tanpa teks segmen, URL, atau API key. Terjemahan membentuk
+batch ulang per provider dan mencatat provenans per segmen (skema 2, v1 dapat dilanjutkan); dubbing
+fallback per segmen termasuk kegagalan ffprobe. **Biaya/kuota tidak tersedia** dan tidak dikarang;
+tidak ada pilihan provider dari UI atau form rahasia. Fallback TTS nyata butuh worker kedua yang
+benar-benar berjalan, dan suara antar-segmen bisa berganti bila worker/suaranya berbeda. Downgrade
+database/skema hasil ke v0.5 tidak didukung. Fallback tidak berarti semua provider gratis; layanan
+eksternal kelak punya biaya, batas, dan ketentuan sendiri.
 
 Audio Sync Engine (v0.5) menangani dubbing yang lebih panjang dari slotnya dengan mempercepat secukupnya sampai maksimum 1,25x (tidak pernah diperlambat; audio pendek dibiarkan dan sisanya hening), dan **fallback ke subtitle saja** (hening di trek) untuk segmen yang tidak muat, bukan memotong atau menabrak segmen berikutnya.
 
@@ -321,13 +336,31 @@ Antarmuka provider TTS modular (`mock` = nada sinus tiruan; `local` = adapter HT
 
 Belum: engine/model/suara TTS nyata (pilihan dan lisensi operator), uji engine TTS sungguhan, E2E browser fase dubbing yang benar-benar dijalankan, ekspor video hasil dubbing (mux), diarisasi/suara per pembicara.
 
-### v0.6: Reliability
-Provider fallback, queue dan retry, history lanjutan, cache, logging dan monitoring.
+### v0.6: Reliability ✅ (dengan catatan)
+Rantai provider terjemahan/TTS (prioritas, retry terbatas, fallback, circuit per job, health),
+riwayat percobaan provider, antrean berfilter/berhalaman dengan job aktif lebih dulu, SSE `resync`,
+halaman Provider, logging terstruktur tanpa rahasia. Lihat `V0.6-RELEASE-NOTES.md`.
+
+Ditunda dengan sengaja: retry job otomatis tertunda, pilihan provider dari UI, cache generik/TTL,
+Prometheus, dedupe konten, riwayat tontonan, prioritas job. Suara/provider nyata dan E2E browser
+nyata tetap belum terverifikasi.
 
 ### v0.7–v1.0: Stabilization
 Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, pemeriksaan lisensi komponen pihak ketiga (FFmpeg, model Whisper, dan model TTS) serta kemungkinan rilis publik.
 
 ## 13. Kriteria Selesai
+
+### v0.6 (selesai, dengan catatan)
+
+| # | Kriteria | Bukti |
+|---|---|---|
+| 1 | Rantai terurut + env per provider; tunggal lama kompatibel; mock campuran/ganda/asing ditolak | test konfigurasi di `core/src/config.rs` |
+| 2 | Retry hanya tidak-tersedia, terbatas+backoff; timeout/rejected/invalid fallback; circuit per job | `core/tests/providers.rs` |
+| 3 | Terjemahan batch dinamis, provenans skema 2, resume v1; dubbing fallback ffprobe, sidik jari v2 | `core/tests/providers.rs`, test terjemahan/dubbing |
+| 4 | Riwayat tanpa teks/URL/key, retensi 5000; `/api/providers` + history terautentikasi | migrasi 0003, `core/tests/providers.rs` |
+| 5 | Antrean filter/pagination/total, aktif lebih dulu; SSE `resync` | test job/API + Vitest |
+| 6 | Halaman Provider dan panel sadar rantai, tanpa rahasia/biaya karangan | Vitest; `smoke.py` langkah 17 baru `py_compile` |
+| 7 | **Suara/provider nyata, E2E browser, MSRV 1.75** | **Belum teruji** (lihat Status v0.6) |
 
 ### v0.1 (selesai)
 
@@ -393,6 +426,21 @@ Keamanan, E2E penuh, optimasi RAM/disk, dokumentasi instalasi dan deployment, pe
 
 ---
 
+## Status v0.6
+
+Test penuh akhir lulus (EXIT:0): Rust 189/189, Python whisper 16/16 + NLLB 4/4, Vitest 95/95 (10 berkas), typecheck, production build, codegen OpenAPI idempoten, dan `py_compile` smoke; E2E browser tidak dijalankan. Rantai provider terjemahan/TTS, retry/fallback/circuit/riwayat, halaman Provider,
+antrean berfilter/berhalaman, dan SSE `resync` berjalan di atas baseline `32b7211`; konfigurasi
+tunggal lama tidak perlu diubah. Rincian: `V0.6-RELEASE-NOTES.md`, `docs/V0.6-CHANGES.md`,
+`docs/V0.6-TEST-REPORT.md`.
+
+**Yang belum terbukti / batas jujur:** suara TTS nyata belum ada (`mock` nada sinus, hanya tunggal;
+`local`/`local2` diuji fake/stub — fallback nyata butuh worker kedua dan suara bisa berganti bila
+worker berbeda); provider/model nyata, yt-dlp, E2E browser nyata (langkah Provider hanya
+`py_compile`), dan MSRV Rust 1.75 belum diverifikasi; biaya/kuota tidak tersedia; health di-cache
+~5 detik; downgrade database migrasi 0003/skema hasil 2 ke v0.5 tidak didukung (cadangkan
+`storage/` dulu). Ditunda: delayed auto job retry, pilihan provider UI, cache generik/TTL,
+Prometheus, dedupe konten, riwayat tontonan.
+
 ## Status v0.5
 
 Dubbing v0.5 disesuaikan ke baseline v0.4 `b537faa` (impor URL, relay, whisper.cpp bawaan, mesin terjemahan lokal), sehingga satu pipeline utuh tersedia: unggah atau impor dari tautan → transkripsi (whisper.cpp/faster-whisper/`FakeTranscriber`) → terjemahan per segmen → dubbing per segmen dengan sinkronisasi audio dan pilihan Asli/Dubbing di pemutar; relay tetap opt-in untuk pemutaran langsung tanpa menyimpan. Kontrak OpenAPI 0.5.0 memuat kelima jenis job (`prepare_playback`, `transcribe`, `import_url`, `translate`, `dub`).
@@ -416,7 +464,7 @@ Hasil merge ini diuji langsung (12 Desember 2026): Rust 123/123 lulus (60 unit +
 
 **Yang belum terbukti (tiga hal):** (1) **terjemahan nyata**: alur diuji dengan provider `mock` (tiruan) dan adapter LibreTranslate terhadap server tiruan lokal; belum ada uji terhadap LibreTranslate/penyedia sungguhan, jadi kualitas, kecepatan, dan perilaku pada pasangan bahasa tertentu belum diketahui, dan provider cloud berbayar sengaja belum ditambahkan (butuh persetujuan Anda); (2) **yt-dlp asli** terhadap situs sungguhan (rincian di Status v0.3.1); (3) **mesin Whisper asli** dengan model nyata secara otomatis (rincian di Status v0.3.1; whisper.cpp dengan `large-v3-turbo` baru dicoba manual oleh pemilik).
 
-Batasan yang disengaja: satu pengguna, rate limit login global, yt-dlp hanya memvalidasi URL awal (opt-in), relay HLS/MP4 hanya opt-in dan tidak mengatasi DRM/login/blokir IP, konversi menggandakan pemakaian disk, metadata media sidecar JSON, transkrip dan hasil terjemahan belum bisa diedit, terjemahan tidak otomatis setelah transkripsi, saat checkpoint v0.4 belum ada TTS/dubbing (kini v0.5, tanpa suara nyata), Provider Manager/fallback tetap belum ada (v0.6), TeraBox tidak dikerjakan.
+Batasan yang disengaja: satu pengguna, rate limit login global, yt-dlp hanya memvalidasi URL awal (opt-in), relay HLS/MP4 hanya opt-in dan tidak mengatasi DRM/login/blokir IP, konversi menggandakan pemakaian disk, metadata media sidecar JSON, transkrip dan hasil terjemahan belum bisa diedit, terjemahan tidak otomatis setelah transkripsi, saat checkpoint v0.4 belum ada TTS/dubbing (kini v0.5, tanpa suara nyata), saat checkpoint v0.4 Provider Manager/fallback belum ada (kini v0.6, lihat Status v0.6), TeraBox tidak dikerjakan.
 
 ## Status v0.3.1
 

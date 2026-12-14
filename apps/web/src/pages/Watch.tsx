@@ -154,6 +154,7 @@ export function Watch() {
         settings={settings}
         provider={provider}
         job={trJob}
+        translation={translation}
         saving={saving}
         error={settingsError ?? actionError}
         onSave={(next) => void save(next)}

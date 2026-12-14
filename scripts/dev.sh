@@ -6,6 +6,12 @@ cd "$(dirname "$0")/.."
 command -v ffprobe >/dev/null || echo "PERINGATAN: ffprobe belum terpasang (sudo apt install ffmpeg)"
 [ -d apps/web/node_modules ] || (cd apps/web && npm install)
 (curl -s -m 1 http://127.0.0.1:8765/health >/dev/null) || echo "Info: mesin transkripsi belum berjalan. Di terminal lain: ./scripts/engine.sh  (atau FAKE=1 ./scripts/engine.sh untuk mencoba tanpa model)"
+# v0.6: rantai (GENVORA_TRANSLATION_PROVIDERS) tidak dicek satu per satu di sini;
+# kesehatan tiap provider tampil di halaman Provider UI. Jangan mengaku belum dikonfigurasi.
+if [ -n "${GENVORA_TRANSLATION_PROVIDERS:-}" ]; then
+  echo "Info: rantai terjemahan ($GENVORA_TRANSLATION_PROVIDERS). Pastikan tiap mesin berjalan; statusnya di halaman Provider."
+  P=""
+else
 case "${GENVORA_TRANSLATION_PROVIDER:-}" in
   hymt3)  P="${GENVORA_TRANSLATION_URL:-http://127.0.0.1:8081}/health"; H="./scripts/translator.sh hymt3" ;;
   nllb)   P="${GENVORA_TRANSLATION_URL:-http://127.0.0.1:8082}/health"; H="./scripts/translator.sh nllb" ;;
@@ -13,6 +19,7 @@ case "${GENVORA_TRANSLATION_PROVIDER:-}" in
   ""|off|none) P=""; echo "Info: terjemahan belum dikonfigurasi. Isi GENVORA_TRANSLATION_PROVIDER (hymt3, nllb, atau ollama) di .env; lihat providers/translation/README.md" ;;
   *) P="" ;;
 esac
+fi
 [ -z "$P" ] || (curl -s -m 1 "$P" >/dev/null) || echo "Info: mesin terjemahan ($GENVORA_TRANSLATION_PROVIDER) belum berjalan. Di terminal lain: $H"
 cargo run -p genvora-core &
 CORE=$!

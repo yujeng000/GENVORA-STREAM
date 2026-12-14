@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GenVora-Stream Core API
-  version: 0.5.0
+  version: 0.6.0
   description: >
     Sumber kebenaran kontrak antara web (TypeScript), core (Rust) dan, mulai v0.3, engine AI (Python).
     Tipe TypeScript di-generate dengan `npm run gen:api` (apps/web). Test `openapi_documents_every_route`
@@ -245,7 +245,7 @@ paths:
         '404': { description: 'Transkrip belum ada, atau mode translated tanpa hasil terjemahan' }
   /api/translation:
     get:
-      summary: Status provider terjemahan (dikonfigurasi, dapat dijangkau, kemampuan)
+      summary: "Status rantai terjemahan (v0.6). provider = utama, available = ada yang sehat, providers = rantai terurut dengan health cache sekitar 5 detik. Tanpa URL atau API key"
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TranslationStatus' } } } }
   /api/media/{id}/dub:
@@ -291,14 +291,42 @@ paths:
         '404': { description: 'Dubbing belum ada, sudah basi, atau trek belum dibuat' }
   /api/tts:
     get:
-      summary: Status provider TTS (dikonfigurasi, dapat dijangkau, bahasa dan suara)
+      summary: "Status rantai TTS (v0.6), bentuk yang sama seperti terjemahan ditambah default_voice. Tanpa URL atau API key"
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/TtsStatus' } } } }
+  /api/providers:
+    get:
+      summary: >
+        Pemantauan provider (v0.6, terautentikasi): kedua rantai terurut beserta health,
+        hitungan job per status, konkurensi job, jeda retry, dan versi. Tanpa URL, API key,
+        biaya, atau kuota. /api/health publik tetap tanpa detail provider.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ProvidersResponse' } } } }
+  /api/providers/history:
+    get:
+      summary: >
+        Riwayat percobaan provider terbaru (v0.6, terautentikasi). Satu baris per percobaan
+        panggilan job, termasuk retry; health tidak dicatat. Tanpa teks segmen, URL, dan API key.
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 50 }, description: 'Dibatasi 1..200' }
+        - { name: capability, in: query, required: false, schema: { type: string, enum: [translation, tts] } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items, limit], properties: { items: { type: array, items: { $ref: '#/components/schemas/ProviderAttempt' } }, limit: { type: integer } } } } } }
+        '400': { description: limit bukan angka atau capability tidak dikenal }
   /api/jobs:
     get:
-      summary: Daftar job (200 terbaru)
+      summary: >
+        Daftar job tersaring dan berhalaman (v0.6). Tanpa query = 200 pertama. Urutan disengaja:
+        aktif lebih dulu (running, lalu queued terlama), baru selesai terbaru, agar job antre lama
+        tidak hilang dari halaman pertama. total = seluruh job yang cocok dengan saringan.
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 200 }, description: 'Dibatasi 1..500' }
+        - { name: offset, in: query, required: false, schema: { type: integer, default: 0 }, description: 'Dibatasi 0..1000000' }
+        - { name: status, in: query, required: false, schema: { $ref: '#/components/schemas/JobStatus' } }
+        - { name: kind, in: query, required: false, schema: { $ref: '#/components/schemas/JobKind' } }
       responses:
-        '200': { description: OK, content: { application/json: { schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Job' } } } } } } }
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/JobPage' } } } }
+        '400': { description: limit/offset bukan angka, atau status/kind tidak dikenal }
   /api/jobs/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
     get:
@@ -316,7 +344,7 @@ paths:
       responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '409': { description: Tidak dapat diulang } }
   /api/events:
     get:
-      summary: "Server-Sent Events. Event `job` berisi objek Job setiap kali status/progres berubah."
+      summary: "Server-Sent Events. Event `job` berisi objek Job setiap kali status/progres berubah. Event `resync` ({skipped}) berarti klien tertinggal dan harus mengambil ulang GET /api/jobs."
       responses: { '200': { description: text/event-stream, content: { text/event-stream: { schema: { type: string } } } } }
 components:
   schemas:
@@ -361,14 +389,47 @@ components:
         max_batch_items: { type: integer }
         max_batch_chars: { type: integer }
         languages: { type: array, items: { type: string }, description: Kosong = tidak dibatasi }
+    ProviderKind: { type: string, enum: [mock, local, remote], description: 'mock = tiruan; local = loopback; remote = teks dikirim lewat jaringan' }
+    ProviderRef:
+      type: object
+      description: Identitas provider di kepala berkas hasil skema 2. kind null hanya provenans terjemahan v1 selain mock, yang jenisnya tidak pernah dicatat.
+      required: [id, name, kind]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: [string, 'null'], enum: [mock, local, remote, null] }
+    TranslationProviderStatus:
+      type: object
+      required: [priority, role, available, reason, checked_at, timeout_secs, provider]
+      properties:
+        priority: { type: integer, description: '1 = dicoba lebih dulu' }
+        role: { type: string, enum: [primary, fallback] }
+        available: { type: boolean }
+        reason: { type: [string, 'null'] }
+        checked_at: { type: integer, description: Unix detik pemeriksaan health (cache sekitar 5 detik) }
+        timeout_secs: { type: integer }
+        provider: { $ref: '#/components/schemas/TranslationProviderInfo' }
+    TtsProviderStatus:
+      type: object
+      required: [priority, role, available, reason, checked_at, timeout_secs, provider]
+      properties:
+        priority: { type: integer, description: '1 = dicoba lebih dulu' }
+        role: { type: string, enum: [primary, fallback] }
+        available: { type: boolean }
+        reason: { type: [string, 'null'] }
+        checked_at: { type: integer }
+        timeout_secs: { type: integer }
+        provider: { $ref: '#/components/schemas/TtsProviderInfo' }
     TranslationStatus:
       type: object
-      required: [configured, available, provider, reason]
+      required: [configured, available, provider, providers, retries, reason]
       properties:
         configured: { type: boolean }
-        available: { type: boolean }
-        provider: { oneOf: [{ $ref: '#/components/schemas/TranslationProviderInfo' }, { type: 'null' }] }
-        reason: { type: [string, 'null'] }
+        available: { type: boolean, description: Ada minimal satu provider sehat }
+        provider: { oneOf: [{ $ref: '#/components/schemas/TranslationProviderInfo' }, { type: 'null' }], description: Provider utama (field lama) }
+        providers: { type: array, items: { $ref: '#/components/schemas/TranslationProviderStatus' }, description: Rantai terurut; kosong bila tidak dikonfigurasi }
+        retries: { type: integer, description: 'Retry per panggilan khusus galat unavailable (0..3)' }
+        reason: { type: [string, 'null'], description: Alasan utama bila tidak ada yang sehat }
     SegmentStatus: { type: string, enum: [pending, ok, failed] }
     TranslatedSegment:
       type: object
@@ -387,24 +448,26 @@ components:
         provider: { type: string }
     Translation:
       type: object
-      required: [schema_version, video_id, source_language, target_language, provider, transcript_fingerprint, created_at, updated_at, segments]
+      required: [schema_version, video_id, source_language, target_language, provider, providers, transcript_fingerprint, created_at, updated_at, segments]
       properties:
-        schema_version: { type: integer }
+        schema_version: { type: integer, description: '2 untuk hasil baru; 1 adalah berkas lama yang tetap dibaca' }
         video_id: { type: string, format: uuid }
         source_language: { type: string }
         target_language: { type: string }
-        provider: { type: string }
+        provider: { type: string, description: Provider utama saat dibuat atau dilanjutkan }
+        providers: { type: array, items: { $ref: '#/components/schemas/ProviderRef' }, description: 'Skema 2: rantai sekarang lalu provenans lama; provider tiap segmen anggotanya. V1: kosong' }
         transcript_fingerprint: { type: string, description: Hash isi transkrip sumber; terjemahan hanya berlaku bila transkrip sama persis }
         created_at: { type: integer }
         updated_at: { type: integer }
         segments: { type: array, items: { $ref: '#/components/schemas/TranslatedSegment' } }
     TranslationInfo:
       type: object
-      required: [source_language, target_language, provider, segment_count, translated_count, failed_count, updated_at]
+      required: [source_language, target_language, provider, providers, segment_count, translated_count, failed_count, updated_at]
       properties:
         source_language: { type: string }
         target_language: { type: string }
         provider: { type: string }
+        providers: { type: array, items: { $ref: '#/components/schemas/ProviderRef' }, description: Metadata lama tanpa field ini dibaca sebagai daftar kosong }
         segment_count: { type: integer }
         translated_count: { type: integer }
         failed_count: { type: integer }
@@ -413,24 +476,26 @@ components:
       type: object
       required: [id, name, kind, languages, voices]
       properties:
-        id: { type: string, description: 'mock atau local' }
+        id: { type: string, description: 'local, local2, atau mock' }
         name: { type: string }
         kind: { type: string, enum: [mock, local, remote], description: 'mock = nada tiruan (BUKAN suara); local = worker loopback; remote = teks dikirim lewat jaringan' }
         languages: { type: array, items: { type: string }, description: Kosong = tidak dibatasi }
         voices: { type: array, items: { type: string }, description: Kosong = tidak dibatasi }
     TtsStatus:
       type: object
-      required: [configured, available, provider, default_voice, reason]
+      required: [configured, available, provider, providers, default_voice, retries, reason]
       properties:
         configured: { type: boolean }
-        available: { type: boolean }
-        provider: { oneOf: [{ $ref: '#/components/schemas/TtsProviderInfo' }, { type: 'null' }] }
+        available: { type: boolean, description: Ada minimal satu provider sehat }
+        provider: { oneOf: [{ $ref: '#/components/schemas/TtsProviderInfo' }, { type: 'null' }], description: Provider utama (field lama) }
+        providers: { type: array, items: { $ref: '#/components/schemas/TtsProviderStatus' } }
         default_voice: { type: [string, 'null'], description: GENVORA_TTS_VOICE bila diisi }
+        retries: { type: integer, description: 'Retry per panggilan khusus galat unavailable (0..3)' }
         reason: { type: [string, 'null'] }
     DubbedSegmentStatus: { type: string, enum: [pending, ok, failed, unsyncable, skipped], description: 'unsyncable = audio tidak muat di slotnya walau dipercepat 1,25x (hening + subtitle); skipped = tanpa terjemahan yang valid' }
     DubbedSegment:
       type: object
-      required: [id, video_id, start, end, slot_start, slot_end, text, translation, status, error, audio_file, audio_duration_secs, tempo]
+      required: [id, video_id, start, end, slot_start, slot_end, text, translation, status, error, audio_file, audio_duration_secs, tempo, provider]
       properties:
         id: { type: integer }
         video_id: { type: string, format: uuid }
@@ -445,18 +510,20 @@ components:
         audio_file: { type: [string, 'null'], description: Nama berkas audio segmen (bukan path) }
         audio_duration_secs: { type: [number, 'null'], description: Durasi audio TTS sebelum penyesuaian tempo }
         tempo: { type: [number, 'null'], description: '1,0 sampai 1,25; null bila segmen tidak masuk trek' }
+        provider: { type: [string, 'null'], description: 'Skema 2: penghasil audio, atau yang terakhir mencoba bila gagal; null untuk pending/skipped dan v1' }
     Dubbing:
       type: object
-      required: [schema_version, video_id, source_language, target_language, provider, provider_kind, voice, fingerprint, created_at, updated_at, track_file, track_duration_secs, segments]
+      required: [schema_version, video_id, source_language, target_language, provider, providers, provider_kind, voice, fingerprint, created_at, updated_at, track_file, track_duration_secs, segments]
       properties:
-        schema_version: { type: integer }
+        schema_version: { type: integer, description: '2 untuk hasil baru dan v1 yang sudah dimigrasi saat resume; 1 tetap dibaca' }
         video_id: { type: string, format: uuid }
         source_language: { type: string }
         target_language: { type: string }
-        provider: { type: string }
-        provider_kind: { type: string, enum: [mock, local, remote], description: 'mock = nada tiruan, bukan suara; UI wajib menandainya' }
+        provider: { type: string, description: Provider utama saat dibuat atau dilanjutkan }
+        providers: { type: array, items: { $ref: '#/components/schemas/ProviderRef' }, description: 'Skema 2: rantai sekarang lalu provenans lama. V1: kosong' }
+        provider_kind: { type: string, enum: [mock, local, remote], description: 'mock = nada tiruan, bukan suara, UI wajib menandainya. Skema 2 adalah batas atas kepala berkas: remote bila ada provider remote terkonfigurasi atau tercatat' }
         voice: { type: [string, 'null'] }
-        fingerprint: { type: string, description: Hash terjemahan + provider + suara; dubbing hanya berlaku bila ketiganya sama persis }
+        fingerprint: { type: string, description: 'Skema 2: hash isi dan status terjemahan + bahasa + sidik jari transkrip + suara, tanpa kepala provider atau rantai. V1 memakai rumus lama' }
         created_at: { type: integer }
         updated_at: { type: integer }
         track_file: { type: [string, 'null'], description: Nama berkas trek m4a; null bila belum ada segmen yang masuk trek }
@@ -464,10 +531,11 @@ components:
         segments: { type: array, items: { $ref: '#/components/schemas/DubbedSegment' } }
     DubbingInfo:
       type: object
-      required: [target_language, provider, provider_kind, voice, segment_count, dubbed_count, failed_count, unsyncable_count, skipped_count, pending_count, has_track, track_duration_secs, updated_at]
+      required: [target_language, provider, providers, provider_kind, voice, segment_count, dubbed_count, failed_count, unsyncable_count, skipped_count, pending_count, has_track, track_duration_secs, updated_at]
       properties:
         target_language: { type: string }
         provider: { type: string }
+        providers: { type: array, items: { $ref: '#/components/schemas/ProviderRef' }, description: Metadata lama tanpa field ini dibaca sebagai daftar kosong }
         provider_kind: { type: string, enum: [mock, local, remote] }
         voice: { type: [string, 'null'] }
         segment_count: { type: integer }
@@ -657,6 +725,51 @@ components:
         attempts: { type: integer }
         created_at: { type: integer }
         updated_at: { type: integer }
+    JobPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Job' } }
+        total: { type: integer, description: Seluruh job yang cocok dengan saringan }
+        limit: { type: integer }
+        offset: { type: integer }
+    JobCounts:
+      type: object
+      required: [queued, running, succeeded, failed, cancelled]
+      properties:
+        queued: { type: integer }
+        running: { type: integer }
+        succeeded: { type: integer }
+        failed: { type: integer }
+        cancelled: { type: integer }
+    ProvidersResponse:
+      type: object
+      required: [version, job_concurrency, provider_retry_backoff_ms, jobs, translation, tts]
+      properties:
+        version: { type: string }
+        job_concurrency: { type: integer }
+        provider_retry_backoff_ms: { type: integer, description: Jeda basis retry; digandakan tiap retry }
+        jobs: { $ref: '#/components/schemas/JobCounts' }
+        translation: { $ref: '#/components/schemas/TranslationStatus' }
+        tts: { $ref: '#/components/schemas/TtsStatus' }
+    ProviderAttempt:
+      type: object
+      description: Satu percobaan panggilan provider. Tanpa teks segmen, URL, dan API key; error sudah dibersihkan dan dibatasi.
+      required: [id, created_at, job_id, media_id, capability, provider, attempt, outcome, error_class, items, succeeded, duration_ms, error]
+      properties:
+        id: { type: integer }
+        created_at: { type: integer, description: Unix detik }
+        job_id: { type: [string, 'null'], format: uuid }
+        media_id: { type: [string, 'null'], format: uuid }
+        capability: { type: string, enum: [translation, tts] }
+        provider: { type: string }
+        attempt: { type: integer, description: '1 = pertama, lebih dari 1 = retry' }
+        outcome: { type: string, enum: [succeeded, failed], description: 'succeeded berarti kontrak dipenuhi; item invalid terlihat dari succeeded lebih kecil dari items' }
+        error_class: { type: [string, 'null'], enum: [unavailable, rejected, invalid, timeout, null] }
+        items: { type: integer }
+        succeeded: { type: integer }
+        duration_ms: { type: integer }
+        error: { type: [string, 'null'] }
     Error:
       type: object
       properties: { error: { type: object, properties: { code: { type: string }, message: { type: string } } } }

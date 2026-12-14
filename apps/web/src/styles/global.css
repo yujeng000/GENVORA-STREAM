@@ -50,8 +50,6 @@ code { background: var(--panel); padding: 0.1em 0.4em; border-radius: 5px; font-
 .rail a.active { background: #fff; color: var(--ink); font-weight: 600; }
 .rail small { opacity: 0.6; font-size: 0.78rem; }
 .rail-later { margin-top: auto; border-top: 1px solid rgba(255, 255, 255, 0.14); padding-top: 1rem; }
-.rail-later p { margin: 0 0.75rem 0.4rem; font-size: 0.85rem; opacity: 0.65; }
-.rail-later a { font-size: 0.93rem; }
 .main { padding: clamp(1.25rem, 3vw, 2.5rem); max-width: 1040px; width: 100%; }
 
 /* ---------- controls ---------- */
@@ -137,7 +135,6 @@ select:disabled { opacity: 0.5; }
   .rail nav { flex-direction: row; flex: none; }
   .rail a { white-space: nowrap; }
   .rail-later { margin-top: 0; border-top: 0; padding-top: 0; border-left: 1px solid rgba(255, 255, 255, 0.14); padding-left: 0.75rem; }
-  .rail-later p { display: none; }
   .rail small { display: none; }
   .lane { grid-template-columns: 1fr; }
   .field { align-items: flex-start; }
@@ -219,3 +216,9 @@ video::cue(.tr) { color: #ffe08a; }
 .dub-result p { margin: 0 0 0.4rem; }
 .dub-issues summary { cursor: pointer; color: var(--ink-2); }
 .dub-issues ul { margin: 0.4rem 0 0; padding-left: 1.2rem; color: var(--ink-2); font-size: 0.92rem; }
+
+/* v0.6 provider dan riwayat antrean (kelas yang sama dengan bagian lain) */
+.rows-providers li { flex-wrap: wrap; align-items: flex-start; }
+.rows-providers .facts { margin: 0.5rem 0 0; }
+.queue-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 1rem 0 0.5rem; }
+.queue-filters label { font-weight: 550; }

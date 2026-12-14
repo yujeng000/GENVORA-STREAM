@@ -14,7 +14,7 @@
 //! lisensinya) adalah pilihan dan tanggung jawab operator; proyek tidak membundelnya.
 use super::{ProviderKind, SynthesizeRequest, SynthesizedAudio, TtsError, TtsProvider, TtsProviderInfo, MAX_AUDIO_BYTES};
 use crate::{
-    config::{Secret, TtsConfig},
+    config::{Secret, TtsConfig, TtsProviderConfig},
     translation::{http::parse_base_url_var, BoxFuture},
 };
 use serde_json::{json, Value};
@@ -50,22 +50,29 @@ pub fn audio_kind(content_type: &str) -> Option<(&'static str, &'static str)> {
 
 impl LocalTts {
     pub fn new(cfg: &TtsConfig) -> Result<Self, String> {
-        let url = cfg.url.as_deref().ok_or("GENVORA_TTS_URL wajib diisi untuk provider local")?;
-        let (addr, loopback) = parse_base_url_var(url, "GENVORA_TTS_URL")?;
+        Self::from_provider(&super::single_config(cfg, "local"))
+    }
+
+    /// `local` dan `local2` adalah adapter yang sama persis; hanya id, URL, key,
+    /// dan timeout-nya yang berbeda.
+    pub fn from_provider(cfg: &TtsProviderConfig) -> Result<Self, String> {
+        let url = cfg.url.as_deref().ok_or_else(|| format!("{}_URL wajib diisi untuk provider {}", cfg.env_prefix, cfg.id))?;
+        let (addr, loopback) = parse_base_url_var(url, &format!("{}_URL", cfg.env_prefix))?;
         if !loopback && !cfg.allow_remote {
-            return Err("GENVORA_TTS_URL bukan loopback. Teks terjemahan akan dikirim lewat jaringan tanpa enkripsi; \
-                        set GENVORA_TTS_ALLOW_REMOTE=1 hanya bila Anda memahami dan menyetujuinya."
-                .into());
+            return Err(format!(
+                "{}_URL bukan loopback. Teks terjemahan akan dikirim lewat jaringan tanpa enkripsi; set {}_ALLOW_REMOTE=1 hanya bila Anda memahami dan menyetujuinya.",
+                cfg.env_prefix, cfg.env_prefix
+            ));
         }
         if let Some(k) = &cfg.api_key {
             if k.expose().chars().any(char::is_control) {
-                return Err("GENVORA_TTS_API_KEY mengandung karakter kontrol".into());
+                return Err(format!("{}_API_KEY mengandung karakter kontrol", cfg.env_prefix));
             }
         }
         Ok(Self {
             info: TtsProviderInfo {
-                id: "local".into(),
-                name: "TTS lokal (worker HTTP operator)".into(),
+                id: cfg.id.clone(),
+                name: if cfg.id == "local2" { "TTS lokal 2 (worker HTTP operator)".into() } else { "TTS lokal (worker HTTP operator)".into() },
                 kind: if loopback { ProviderKind::Local } else { ProviderKind::Remote },
                 // Worker operator yang tahu bahasa/suaranya; backend tidak mengarang daftar.
                 languages: vec![],
@@ -79,14 +86,7 @@ impl LocalTts {
 
     /// Hapus API key dari pesan yang berasal dari worker sebelum ditampilkan/dicatat.
     fn scrub(&self, msg: &str) -> String {
-        // Ganti key SEBELUM memotong, agar key yang terpotong di batas tidak bocor sebagian.
-        let mut m = msg.to_string();
-        if let Some(k) = &self.api_key {
-            if !k.expose().is_empty() {
-                m = m.replace(k.expose(), "***");
-            }
-        }
-        m.chars().filter(|c| !c.is_control()).take(200).collect()
+        crate::providers::scrub(msg, self.api_key.as_ref(), &[])
     }
 
     async fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, String, Vec<u8>), TtsError> {

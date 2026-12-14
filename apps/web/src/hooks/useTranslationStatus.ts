@@ -10,7 +10,7 @@ export function useTranslationStatus(refreshKey: string | number = 0): Translati
     api
       .translationStatus()
       .then((s) => !cancelled && setStatus(s))
-      .catch(() => !cancelled && setStatus({ configured: false, available: false, provider: null, reason: 'Status provider tidak dapat dimuat.' }));
+      .catch(() => !cancelled && setStatus({ configured: false, available: false, provider: null, providers: [], retries: 0, reason: 'Status provider tidak dapat dimuat.' }));
     return () => {
       cancelled = true;
     };

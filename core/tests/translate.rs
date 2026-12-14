@@ -636,6 +636,7 @@ async fn tampered_or_foreign_translation_files_are_never_served() {
     // tidak dikonfigurasi). Pencocokan sumber+provider ditegakkan saat job memakai ulang hasil.
     let mut v = orig.clone();
     v["provider"] = json!("provider-lama");
+    v["providers"] = json!([{"id": "provider-lama", "name": "Provider Lama", "kind": "local"}]);
     for seg in v["segments"].as_array_mut().unwrap() {
         seg["provider"] = json!("provider-lama");
     }
@@ -647,7 +648,8 @@ async fn tampered_or_foreign_translation_files_are_never_served() {
 #[tokio::test]
 async fn isolation_progress_counts_only_attempted_segments_and_summary_matches_the_partial_file() {
     if !ready() { return; }
-    // batch ditolak dan tiap segmen pun ditolak: isolasi berhenti setelah 3 kegagalan berturut-turut
+    // batch ditolak dan tiap segmen pun ditolak. v0.6: circuit menghitung panggilan,
+    // jadi batch + 2 isolasi = 3 kegagalan berturut-turut dan sisanya belum dicoba.
     let (flaky, _broken, _seen) = Flaky::new("", false);
     let (e, _eng) = env_translation(Some(Arc::new(flaky)), |_| {}).await;
     let id = media_with_transcript(&e, "p").await;
@@ -661,15 +663,15 @@ async fn isolation_progress_counts_only_attempted_segments_and_summary_matches_t
     let job = translate_and_wait(&e, &id).await;
     assert_eq!(job["status"], "failed", "{job}");
     let progress = job["progress"].as_f64().unwrap();
-    assert!((progress - 0.3).abs() < 1e-9, "hanya 3 dari 10 segmen dicoba, bukan seluruh batch: {progress}");
+    assert!((progress - 0.2).abs() < 1e-9, "hanya 2 dari 10 segmen ditentukan, bukan seluruh batch: {progress}");
 
     let (_, t) = get_json(&e, &format!("/api/media/{id}/translation")).await;
     let count = |st: &str| t["segments"].as_array().unwrap().iter().filter(|s| s["status"] == st).count();
-    assert_eq!((count("failed"), count("pending"), count("ok")), (3, 7, 0), "segmen yang tak sempat dicoba tetap pending");
+    assert_eq!((count("failed"), count("pending"), count("ok")), (2, 8, 0), "segmen yang tak sempat dicoba tetap pending");
     let (_, m) = get_json(&e, &format!("/api/media/{id}")).await;
     assert_eq!(
         (m["translations"][0]["segment_count"].as_u64(), m["translations"][0]["translated_count"].as_u64(), m["translations"][0]["failed_count"].as_u64()),
-        (Some(10), Some(0), Some(3)),
+        (Some(10), Some(0), Some(2)),
         "ringkasan cocok dengan hasil parsial"
     );
 }

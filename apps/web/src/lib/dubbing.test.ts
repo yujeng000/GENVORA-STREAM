@@ -1,37 +1,43 @@
 import { describe, expect, it } from 'vitest';
-import { driftCorrection, dubAvailability, dubbingCounts, dubbingInfoFor, dubbingSummary, planAudio, ttsSupportsLanguage } from './dubbing';
+import { driftCorrection, dubAvailability, dubbingCounts, dubbingInfoFor, dubbingProvenance, dubbingSummary, planAudio, ttsSupportsLanguage } from './dubbing';
 import { applyOverrides, DEFAULT_OPTIONS, effectiveOptions, setOverride } from './options';
-import type { DubbedSegmentStatus, Dubbing, DubbingInfo, Job, MediaRecord, TtsStatus } from '../types';
+import type { DubbedSegmentStatus, Dubbing, DubbingInfo, Job, MediaRecord, TtsProviderInfo, TtsProviderStatus, TtsStatus } from '../types';
 
 const seg = (id: number, status: DubbedSegmentStatus) => ({
   id, video_id: 'm1', start: id * 3, end: id * 3 + 3, slot_start: id * 3, slot_end: id * 3 + 3, text: `Asli ${id}`,
   translation: status === 'skipped' ? null : `[id] Asli ${id}`, status, error: status === 'ok' ? null : 'alasan segmen',
-  audio_file: status === 'ok' ? `seg-${id}.wav` : null, audio_duration_secs: status === 'ok' ? 1 : null, tempo: status === 'ok' ? 1 : null,
+  audio_file: status === 'ok' ? `seg-${id}.wav` : null, audio_duration_secs: status === 'ok' ? 1 : null, tempo: status === 'ok' ? 1 : null, provider: null,
 });
 const dubbing = (statuses: DubbedSegmentStatus[] = ['ok', 'ok', 'ok'], o: Partial<Dubbing> = {}): Dubbing => ({
-  schema_version: 1, video_id: 'm1', source_language: 'en', target_language: 'id', provider: 'mock', provider_kind: 'mock',
+  schema_version: 1, video_id: 'm1', source_language: 'en', target_language: 'id', provider: 'mock', providers: [], provider_kind: 'mock',
   voice: null, fingerprint: 'f', created_at: 1, updated_at: 9, track_file: statuses.includes('ok') ? 'dubbing.id.m4a' : null,
   track_duration_secs: 9, segments: statuses.map((s, i) => seg(i, s)), ...o,
 });
 const info = (o: Partial<DubbingInfo> = {}): DubbingInfo => ({
-  target_language: 'id', provider: 'mock', provider_kind: 'mock', voice: null, segment_count: 3, dubbed_count: 3,
+  target_language: 'id', provider: 'mock', providers: [], provider_kind: 'mock', voice: null, segment_count: 3, dubbed_count: 3,
   failed_count: 0, unsyncable_count: 0, skipped_count: 0, pending_count: 0, has_track: true, track_duration_secs: 9, updated_at: 9, ...o,
 });
 const rec = (o: Partial<MediaRecord> = {}): MediaRecord =>
   ({
     id: 'm1', browser_playable: true, playback_file: null, transcript: { language: 'en', segment_count: 3, duration: 9, model: 't', created_at: 1 },
-    translations: [{ source_language: 'en', target_language: 'id', provider: 'mock', segment_count: 3, translated_count: 3, failed_count: 0, updated_at: 7 }],
+    translations: [{ source_language: 'en', target_language: 'id', provider: 'mock', providers: [], segment_count: 3, translated_count: 3, failed_count: 0, updated_at: 7 }],
     dubbings: [], overrides: null, ...o,
   }) as MediaRecord;
 const eff = (o = {}) => effectiveOptions({ ...DEFAULT_OPTIONS, dubbing_enabled: true, ...o });
-const tts = (o: Partial<TtsStatus> = {}): TtsStatus => ({
-  configured: true, available: true, default_voice: null, reason: null,
-  provider: { id: 'mock', name: 'Mock', kind: 'mock', languages: [], voices: ['mock-tone'] }, ...o,
+const ttsInfo = (o: Partial<TtsProviderInfo> = {}): TtsProviderInfo => ({ id: 'mock', name: 'Mock', kind: 'mock', languages: [], voices: ['mock-tone'], ...o });
+const node = (priority: number, info: TtsProviderInfo = ttsInfo(), available = true, reason: string | null = null): TtsProviderStatus => ({
+  priority, role: priority === 1 ? 'primary' : 'fallback', available, reason, checked_at: 100, timeout_secs: 60, provider: info,
 });
+const tts = (o: Partial<TtsStatus> = {}): TtsStatus => ({
+  configured: true, available: true, default_voice: null, retries: 1, reason: null,
+  provider: ttsInfo(), providers: [node(1)], ...o,
+});
+const local = ttsInfo({ id: 'local', name: 'Worker lokal', kind: 'local', voices: [] });
+const local2 = ttsInfo({ id: 'local2', name: 'Worker lokal kedua', kind: 'local', voices: [] });
 
 describe('ketersediaan tombol dubbing', () => {
   const ok = (o: object = {}) => dubAvailability({ rec: rec(), eff: eff(), tts: tts(), job: undefined, dubbing: null, ...o });
-  it('aktif bila semua syarat terpenuhi', () => expect(ok()).toEqual({ canStart: true, reason: null }));
+  it('aktif bila semua syarat terpenuhi', () => expect(ok()).toEqual({ canStart: true, reason: null, note: null }));
   it('saklar, bahan, provider, bahasa, dan job aktif memberi alasan Indonesia', () => {
     expect(ok({ eff: eff({ translation_enabled: false }) }).reason).toContain('Terjemahan dimatikan');
     expect(ok({ eff: eff({ dubbing_enabled: false }) }).reason).toContain('Dubbing dimatikan');
@@ -39,9 +45,9 @@ describe('ketersediaan tombol dubbing', () => {
     expect(ok({ rec: rec({ translations: [] }) }).reason).toContain('terjemahan ke Indonesia');
     expect(ok({ rec: rec({ translations: [{ ...rec().translations[0], translated_count: 0 }] }) }).reason).toContain('Tidak ada segmen terjemahan');
     expect(ok({ tts: null }).reason).toContain('Memeriksa provider TTS');
-    expect(ok({ tts: tts({ configured: false, provider: null, reason: 'Provider TTS belum dikonfigurasi (GENVORA_TTS_PROVIDER).' }) }).reason).toContain('belum dikonfigurasi');
-    expect(ok({ tts: tts({ available: false, reason: 'Provider TTS tidak tersedia: koneksi ditolak' }) }).canStart).toBe(false);
-    expect(ok({ tts: tts({ provider: { id: 'local', name: 'Lokal', kind: 'local', languages: ['en'], voices: [] } }) }).reason).toContain('tidak mendukung bahasa Indonesia');
+    expect(ok({ tts: tts({ configured: false, provider: null, providers: [], reason: 'Provider TTS belum dikonfigurasi (GENVORA_TTS_PROVIDER).' }) }).reason).toContain('belum dikonfigurasi');
+    expect(ok({ tts: tts({ available: false, providers: [node(1, ttsInfo(), false, 'Provider TTS tidak tersedia: koneksi ditolak')] }) }).canStart).toBe(false);
+    expect(ok({ tts: tts({ providers: [node(1, { ...local, languages: ['en'] })] }) }).reason).toContain('tidak mendukung bahasa Indonesia');
     expect(ok({ job: { status: 'running' } as Job })).toEqual({ canStart: false, reason: null });
     expect(ok({ job: { status: 'failed' } as Job }).canStart).toBe(true);
   });
@@ -55,7 +61,7 @@ describe('ketersediaan tombol dubbing', () => {
   });
   it('bahasa provider: kosong tidak dibatasi, varian regional mengikuti bahasa dasar', () => {
     expect(ttsSupportsLanguage(tts(), 'id')).toBe(true);
-    const limited = tts({ provider: { id: 'local', name: 'L', kind: 'local', languages: ['pt', 'en'], voices: [] } });
+    const limited = tts({ providers: [node(1, { ...local, languages: ['pt', 'en'] })] });
     expect(ttsSupportsLanguage(limited, 'pt-br')).toBe(true);
     expect(ttsSupportsLanguage(limited, 'id')).toBe(false);
   });
@@ -114,5 +120,51 @@ describe('koreksi drift trek dubbing', () => {
   it('waktu tidak valid tidak menghasilkan lompatan', () => {
     expect(driftCorrection(Number.NaN, 1)).toBeNull();
     expect(driftCorrection(1, Number.POSITIVE_INFINITY)).toBeNull();
+  });
+});
+
+describe('rantai provider TTS (v0.6)', () => {
+  const ok = (o: object = {}) => dubAvailability({ rec: rec(), eff: eff(), tts: tts(), job: undefined, dubbing: null, ...o });
+  const realDubbing = (o: Partial<Dubbing> = {}) =>
+    dubbing(['ok', 'ok'], {
+      schema_version: 2, provider: 'local', provider_kind: 'local',
+      providers: [{ id: 'local', name: 'Worker lokal', kind: 'local' }],
+      segments: [0, 1].map((i) => ({ ...seg(i, 'ok'), provider: 'local' })), ...o,
+    });
+  it('utama mati, cadangan sehat: tetap bisa dimulai dan dikatakan; semua mati memblokir', () => {
+    const a = ok({ tts: tts({ providers: [node(1, local, false, 'koneksi ditolak'), node(2, local2)] }) });
+    expect(a.canStart).toBe(true);
+    expect(a.note).toContain('Provider utama Worker lokal tidak dapat dijangkau');
+    expect(a.note).toContain('cadangan Worker lokal kedua sehat');
+    expect(ok({ tts: tts({ available: false, providers: [node(1, local, false, 'mati'), node(2, local2, false, 'mati juga')] }) }).reason).toContain('Semua provider');
+  });
+  it('bahasa dan suara harus dilayani provider yang sama', () => {
+    const split = tts({ providers: [node(1, { ...local, languages: ['id'], voices: ['satu'] }), node(2, { ...local2, languages: ['en'], voices: ['dua'] })] });
+    expect(ok({ tts: split, voice: 'dua' }).reason).toContain('sekaligus');
+    expect(ok({ tts: split, voice: 'satu' }).canStart).toBe(true);
+    // Suara hanya ada di cadangan yang sehat: utama sehat tidak memblokir.
+    const fallbackVoice = tts({ providers: [node(1, { ...local, voices: ['satu'] }), node(2, { ...local2, voices: ['dua'] })] });
+    const a = ok({ tts: fallbackVoice, voice: 'dua' });
+    expect([a.canStart, a.note]).toEqual([true, expect.stringContaining('tidak mendukung pilihan ini')]);
+  });
+  it('selesai segar tetap selesai walau rantai nyata berubah; mock dan nyata berbeda', () => {
+    // Hasil dibuat `local`, sekarang hanya `local2` yang terkonfigurasi: backend 409.
+    expect(ok({ tts: tts({ providers: [node(1, local2)] }), dubbing: realDubbing() }).reason).toContain('sudah ada');
+    // Trek hilang tetap boleh dibuat ulang, suara lain juga.
+    expect(ok({ tts: tts({ providers: [node(1, local2)] }), dubbing: realDubbing({ track_file: null }) }).canStart).toBe(true);
+    // Hasil tiruan tidak menahan provider nyata, dan hasil nyata tidak menahan mock.
+    expect(ok({ tts: tts({ providers: [node(1, local)] }), dubbing: dubbing() }).canStart).toBe(true);
+    expect(ok({ dubbing: realDubbing() }).canStart).toBe(true);
+  });
+  it('provenans segmen terpisah dari batas atas provider_kind', () => {
+    const d = realDubbing({
+      provider_kind: 'remote', // batas atas kepala berkas: ada provider remote terkonfigurasi
+      providers: [{ id: 'local', name: 'Worker lokal', kind: 'local' }, { id: 'local2', name: 'Worker kedua', kind: 'remote' }],
+      segments: [{ ...seg(0, 'ok'), provider: 'local' }, { ...seg(1, 'ok'), provider: 'local2' }, { ...seg(2, 'failed'), provider: 'local2' }],
+    });
+    expect(dubbingProvenance(d).map((x) => [x.id, x.count])).toEqual([['local', 1], ['local2', 1]]);
+    expect(dubbingSummary(d)).toContain('(local + local2)');
+    // V1 tanpa provider per segmen: provider tunggal kepala berkasnya.
+    expect(dubbingProvenance(dubbing(['ok', 'ok'])).map((x) => [x.id, x.count])).toEqual([['mock', 2]]);
   });
 });

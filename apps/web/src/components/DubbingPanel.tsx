@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { AudioChoice, AudioPlan } from '../lib/dubbing';
-import { dubAvailability, dubbingCounts, dubbingInfoFor, dubbingSummary } from '../lib/dubbing';
+import { dubAvailability, dubbingCounts, dubbingInfoFor, dubbingProvenance, dubbingSummary } from '../lib/dubbing';
+import { chainRefs, effectiveRefs, hasRemote, isMockChain, mixedProvenanceNote, sameMockness, selectableVoices } from '../lib/providers';
 import { progressLabel } from '../lib/jobs';
 import { languageLabel, setOverride } from '../lib/options';
 import { formatTimecode } from '../lib/transcript';
@@ -56,7 +57,8 @@ export function DubbingPanel({ rec, settings, tts, job, dubbing: givenDubbing, d
   const { global, overrides, effective: eff } = settings;
   // Bahasa/video bisa baru saja berganti sebelum manifest lama dibersihkan pemanggil.
   const dubbing = givenDubbing && givenDubbing.video_id === rec.id && givenDubbing.target_language === eff.target_language ? givenDubbing : null;
-  const voices = tts?.provider?.voices ?? [];
+  // Gabungan suara rantai, hanya bila semuanya membatasi suaranya (lihat lib/providers).
+  const voices = selectableVoices(tts?.providers ?? []);
   // Pilihan suara yang tidak lagi dikenal provider (provider diganti) jatuh ke bawaan, bukan dikirim apa adanya.
   const voiceSel = voices.includes(pickedVoice) ? pickedVoice : '';
   const requestedVoice = voiceSel || tts?.default_voice || null;
@@ -70,6 +72,11 @@ export function DubbingPanel({ rec, settings, tts, job, dubbing: givenDubbing, d
   const issues = dubbing?.segments.filter((s) => s.status !== 'ok') ?? [];
   const dubbed = audio.choice === 'dubbed';
   const dubSel = overrides.dubbing_enabled == null ? FOLLOW : overrides.dubbing_enabled ? 'on' : 'off';
+  const mixed = dubbing ? mixedProvenanceNote(dubbingProvenance(dubbing)) : null;
+  // Melanjutkan hasil lama hanya bila suara sama dan mock/nyata tidak berganti;
+  // rantai nyata yang berubah tetap melanjutkan manifest yang sama di backend.
+  const resumable =
+    !!dubbing && !!tts && dubbing.voice === requestedVoice && sameMockness(effectiveRefs(dubbing.providers, dubbing.provider, dubbing.provider_kind), chainRefs(tts.providers));
 
   return (
     <section className="dub-panel" aria-label="Dubbing">
@@ -125,12 +132,12 @@ export function DubbingPanel({ rec, settings, tts, job, dubbing: givenDubbing, d
       {audio.note && <p className="muted">{audio.note}</p>}
       {!eff.translation_enabled && <p className="muted">Dubbing memakai hasil terjemahan, jadi ikut berhenti selama terjemahan mati.</p>}
 
-      {(tts?.provider?.kind === 'mock' || dubbing?.provider_kind === 'mock') && (
+      {((tts && isMockChain(tts.providers)) || dubbing?.provider_kind === 'mock') && (
         <p className="alert" role="status">
           Provider TTS <strong>tiruan</strong> (untuk uji coba): audio dubbing yang dihasilkan adalah <strong>nada tiruan, bukan suara</strong>.
         </p>
       )}
-      {tts?.provider?.kind === 'remote' && <p className="muted">Provider TTS berjalan di host lain: teks terjemahan dikirim lewat jaringan.</p>}
+      {tts && hasRemote(tts.providers) && <p className="muted">Ada provider TTS di host lain dalam rantai: teks terjemahan dikirim lewat jaringan bila provider itu yang dipakai.</p>}
 
       {active && job && (
         <div className="prepare" aria-live="polite">
@@ -158,9 +165,10 @@ export function DubbingPanel({ rec, settings, tts, job, dubbing: givenDubbing, d
       {!active && (
         <div className="tr-actions">
           <button className="btn btn-primary" disabled={!avail.canStart} onClick={() => onCreate(voiceSel || null)}>
-            {counts && (counts.failed > 0 || counts.pending > 0) && dubbing?.voice === requestedVoice && dubbing?.provider === tts?.provider?.id ? 'Lanjutkan dubbing yang belum selesai' : 'Buat dubbing'}
+            {counts && (counts.failed > 0 || counts.pending > 0) && resumable ? 'Lanjutkan dubbing yang belum selesai' : 'Buat dubbing'}
           </button>
           {avail.reason && <span className="muted">{avail.reason}</span>}
+          {avail.canStart && avail.note && <span className="muted">{avail.note}</span>}
         </div>
       )}
 
@@ -174,7 +182,7 @@ export function DubbingPanel({ rec, settings, tts, job, dubbing: givenDubbing, d
         <div className="dub-result" role="status">
           <p>
             {job?.status === 'succeeded' && !failed ? 'Selesai. ' : ''}
-            {dubbingSummary(dubbing)}.
+            {dubbingSummary(dubbing)}.{mixed ? ` ${mixed}` : ''}
           </p>
           {counts.unsyncable > 0 && (
             <p className="muted">

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DubbingPanel } from './DubbingPanel';
 import { planAudio, type AudioChoice } from '../lib/dubbing';
 import { applyOverrides, DEFAULT_OPTIONS, effectiveOptions } from '../lib/options';
-import type { DubbedSegmentStatus, Dubbing, Job, MediaRecord, ProcessingOptions, TtsStatus, VideoOverrides, VideoSettingsResponse } from '../types';
+import type { DubbedSegmentStatus, Dubbing, Job, MediaRecord, ProcessingOptions, TtsProviderInfo, TtsProviderStatus, TtsStatus, VideoOverrides, VideoSettingsResponse } from '../types';
 
 afterEach(cleanup);
 
@@ -17,23 +17,24 @@ const settings = (ov: Partial<VideoOverrides> = {}, g: Partial<ProcessingOptions
 const rec = (o: Partial<MediaRecord> = {}) =>
   ({
     id: 'm1', browser_playable: true, playback_file: null, transcript: { language: 'en', segment_count: 3, duration: 9, model: 't', created_at: 1 },
-    translations: [{ source_language: 'en', target_language: 'id', provider: 'mock', segment_count: 3, translated_count: 3, failed_count: 0, updated_at: 7 }],
+    translations: [{ source_language: 'en', target_language: 'id', provider: 'mock', providers: [], segment_count: 3, translated_count: 3, failed_count: 0, updated_at: 7 }],
     dubbings: [], overrides: null, ...o,
   }) as MediaRecord;
 const seg = (id: number, status: DubbedSegmentStatus, error: string | null = null) => ({
   id, video_id: 'm1', start: id * 3, end: id * 3 + 3, slot_start: id * 3, slot_end: id * 3 + 3, text: `Asli ${id}`,
   translation: status === 'skipped' ? null : `[id] Asli ${id}`, status, error,
-  audio_file: status === 'ok' ? `seg-${id}.wav` : null, audio_duration_secs: status === 'ok' ? 1 : null, tempo: status === 'ok' ? 1 : null,
+  audio_file: status === 'ok' ? `seg-${id}.wav` : null, audio_duration_secs: status === 'ok' ? 1 : null, tempo: status === 'ok' ? 1 : null, provider: null,
 });
 const dubbing = (o: Partial<Dubbing> = {}): Dubbing => ({
-  schema_version: 1, video_id: 'm1', source_language: 'en', target_language: 'id', provider: 'mock', provider_kind: 'mock',
+  schema_version: 1, video_id: 'm1', source_language: 'en', target_language: 'id', provider: 'mock', providers: [], provider_kind: 'mock',
   voice: null, fingerprint: 'f', created_at: 1, updated_at: 9, track_file: 'dubbing.id.m4a', track_duration_secs: 9,
   segments: [seg(0, 'ok'), seg(1, 'ok'), seg(2, 'ok')], ...o,
 });
-const tts: TtsStatus = {
-  configured: true, available: true, default_voice: null, reason: null,
-  provider: { id: 'mock', name: 'Mock (tiruan, nada saja - bukan suara)', kind: 'mock', languages: [], voices: ['mock-tone'] },
-};
+const ttsInfo = (o: Partial<TtsProviderInfo> = {}): TtsProviderInfo => ({ id: 'mock', name: 'Mock (tiruan, nada saja - bukan suara)', kind: 'mock', languages: [], voices: ['mock-tone'], ...o });
+const node = (priority: number, info: TtsProviderInfo = ttsInfo(), available = true, reason: string | null = null): TtsProviderStatus => ({
+  priority, role: priority === 1 ? 'primary' : 'fallback', available, reason, checked_at: 100, timeout_secs: 60, provider: info,
+});
+const tts: TtsStatus = { configured: true, available: true, default_voice: null, retries: 1, reason: null, provider: ttsInfo(), providers: [node(1)] };
 const noop = () => undefined;
 const job = (o: Partial<Job>): Job => ({ id: 'j1', kind: 'dub', media_id: 'm1', status: 'queued', progress: 0, error: null, params: { target: 'id', voice: null }, attempts: 0, created_at: 1, updated_at: 1, ...o });
 const base = {
@@ -57,7 +58,8 @@ describe('DubbingPanel', () => {
   });
 
   it('pilihan suara hanya bila provider membatasinya', () => {
-    const local: TtsStatus = { ...tts, provider: { id: 'local', name: 'Lokal', kind: 'local', languages: [], voices: [] } };
+    const worker = ttsInfo({ id: 'local', name: 'Lokal', kind: 'local', voices: [] });
+    const local: TtsStatus = { ...tts, provider: worker, providers: [node(1, worker)] };
     render(<DubbingPanel {...base} tts={local} />);
     expect(screen.queryByLabelText('Suara')).toBeNull();
     expect(screen.queryByText(/nada tiruan/)).toBeNull();
@@ -76,7 +78,7 @@ describe('DubbingPanel', () => {
   });
 
   it('provider belum dikonfigurasi dan tanpa terjemahan: tidak menjanjikan fitur', () => {
-    const p: TtsStatus = { configured: false, available: false, provider: null, default_voice: null, reason: 'Provider TTS belum dikonfigurasi (GENVORA_TTS_PROVIDER).' };
+    const p: TtsStatus = { configured: false, available: false, provider: null, providers: [], default_voice: null, retries: 1, reason: 'Provider TTS belum dikonfigurasi (GENVORA_TTS_PROVIDER).' };
     const { rerender } = render(<DubbingPanel {...base} tts={p} />);
     expect((screen.getByRole('button', { name: 'Buat dubbing' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/belum dikonfigurasi/)).toBeTruthy();
@@ -130,7 +132,7 @@ describe('DubbingPanel', () => {
 
   it('ringkasan lama tanpa konfirmasi tidak ditawarkan sebagai trek', () => {
     const r = rec({
-      dubbings: [{ target_language: 'id', provider: 'mock', provider_kind: 'mock', voice: null, segment_count: 3, dubbed_count: 3, failed_count: 0, unsyncable_count: 0, skipped_count: 0, pending_count: 0, has_track: true, track_duration_secs: 9, updated_at: 9 }],
+      dubbings: [{ target_language: 'id', provider: 'mock', providers: [], provider_kind: 'mock', voice: null, segment_count: 3, dubbed_count: 3, failed_count: 0, unsyncable_count: 0, skipped_count: 0, pending_count: 0, has_track: true, track_duration_secs: 9, updated_at: 9 }],
     });
     render(<DubbingPanel {...base} rec={r} />);
     expect(screen.getByText(/sudah tidak berlaku/)).toBeTruthy();
@@ -145,5 +147,28 @@ describe('DubbingPanel', () => {
     expect(onDelete).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Ya, hapus dubbing' }));
     expect(onDelete).toHaveBeenCalledWith('id');
+  });
+
+  it('utama mati, cadangan sehat: dubbing tetap bisa dibuat dan dikatakan', () => {
+    const worker = ttsInfo({ id: 'local', name: 'Worker lokal', kind: 'local', voices: [] });
+    const kedua = ttsInfo({ id: 'local2', name: 'Worker kedua', kind: 'local', voices: [] });
+    render(<DubbingPanel {...base} tts={{ ...tts, provider: worker, providers: [node(1, worker, false, 'koneksi ditolak'), node(2, kedua)] }} />);
+    expect((screen.getByRole('button', { name: 'Buat dubbing' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText(/cadangan Worker kedua sehat/)).toBeTruthy();
+    expect(screen.queryByLabelText('Suara')).toBeNull(); // worker tidak membatasi suara
+  });
+
+  it('hasil campuran menyebut penghasil segmennya', () => {
+    const worker = ttsInfo({ id: 'local', name: 'Worker lokal', kind: 'local', voices: [] });
+    const kedua = ttsInfo({ id: 'local2', name: 'Worker kedua', kind: 'local', voices: [] });
+    const d = dubbing({
+      schema_version: 2, provider: 'local', provider_kind: 'local',
+      providers: [{ id: 'local', name: 'Worker lokal', kind: 'local' }, { id: 'local2', name: 'Worker kedua', kind: 'local' }],
+      segments: [{ ...seg(0, 'ok'), provider: 'local' }, { ...seg(1, 'ok'), provider: 'local2' }, { ...seg(2, 'ok'), provider: 'local2' }],
+    });
+    render(<DubbingPanel {...withTrack('original', d)} tts={{ ...tts, provider: worker, providers: [node(1, worker), node(2, kedua)] }} />);
+    expect(screen.getByText(/Campuran provider: Worker lokal 1 segmen, Worker kedua 2 segmen/)).toBeTruthy();
+    // Selesai tetap selesai: tombol mati walau hasilnya campuran.
+    expect((screen.getByRole('button', { name: 'Buat dubbing' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

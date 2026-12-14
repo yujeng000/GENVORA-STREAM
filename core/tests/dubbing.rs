@@ -544,7 +544,7 @@ async fn local_adapter_synthesizes_over_http_and_never_leaks_the_api_key() {
 #[test]
 fn openapi_documents_every_v05_route_and_schema() {
     let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../shared/contracts/openapi.yaml")).unwrap();
-    assert!(spec.contains("version: 0.5.0"));
+    assert!(spec.contains("version: 0.6.0"));
     for path in ["/api/media/{id}/dub", "/api/media/{id}/dubbing", "/api/media/{id}/dubbing/audio", "/api/tts"] {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");
     }
@@ -575,7 +575,9 @@ async fn provider_outage_stops_after_consecutive_failures_and_retry_recovers() {
     assert_eq!(job["status"], "failed");
     assert!(job["error"].as_str().unwrap().contains("gagal berturut-turut"), "{job}");
     let (_, d) = get_json(&e, &format!("/api/media/{id}/dubbing")).await;
-    assert_eq!(statuses(&d), ["failed", "failed", "failed", "pending", "pending"], "berhenti setelah 3 kegagalan berturut-turut");
+    // v0.6 retry bawaan 1 + circuit per panggilan: segmen 1 dicoba dua kali,
+    // panggilan pertama segmen 2 adalah kegagalan ketiga dan membuka circuit.
+    assert_eq!(statuses(&d), ["failed", "failed", "pending", "pending", "pending"], "berhenti setelah 3 panggilan gagal berturut-turut");
     assert_eq!(calls.load(Ordering::SeqCst), 3, "segmen sisanya tidak dicoba");
     assert!(d["track_file"].is_null());
     assert_eq!(send(&e.app, get(&format!("/api/media/{id}/dubbing/audio"))).await.0, StatusCode::NOT_FOUND, "tanpa segmen berhasil tidak ada trek palsu");

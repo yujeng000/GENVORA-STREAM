@@ -1,4 +1,4 @@
-//! Job terjemahan (v0.4): transkrip v0.3 -> terjemahan per segmen -> `storage/subtitles/<id>/translation.<lang>.json`.
+//! Job terjemahan (v0.4, rantai provider + skema 2 di v0.6): transkrip v0.3 -> terjemahan per segmen -> `storage/subtitles/<id>/translation.<lang>.json`.
 //!
 //! Prinsip: urutan dan timestamp segmen asli tidak pernah diubah; teks asli selalu dipertahankan;
 //! kegagalan dicatat per segmen; hasil parsial yang valid disimpan; segmen yang sudah valid tidak
@@ -6,6 +6,7 @@
 use crate::{
     jobs::Job,
     options::AUTO,
+    providers::{self, CallResult, Capability, ProviderRef, ProviderSession},
     transcode::RunError,
     transcript::Transcript,
     translation::{plan_batches, ProviderError, TranslationEngine},
@@ -16,9 +17,8 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 const SAVE_EVERY_BATCHES: usize = 5;
-const MAX_CONSECUTIVE_PROVIDER_FAILURES: u32 = 3;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -51,7 +51,12 @@ pub struct Translation {
     pub video_id: Uuid,
     pub source_language: String,
     pub target_language: String,
+    /// Provider utama rantai saat berkas dibuat/dilanjutkan (field lama).
     pub provider: String,
+    /// Skema 2: rantai sekarang lalu provenans lama; provider tiap segmen harus
+    /// anggota daftar ini. Berkas v1 tidak punya field ini (daftar kosong).
+    #[serde(default)]
+    pub providers: Vec<ProviderRef>,
     /// Sidik jari transkrip sumber. Terjemahan hanya berlaku bila transkrip masih sama persis.
     pub transcript_fingerprint: String,
     pub created_at: u64,
@@ -65,6 +70,8 @@ pub struct TranslationInfo {
     pub source_language: String,
     pub target_language: String,
     pub provider: String,
+    #[serde(default)]
+    pub providers: Vec<ProviderRef>,
     pub segment_count: u32,
     pub translated_count: u32,
     pub failed_count: u32,
@@ -87,6 +94,11 @@ pub fn fingerprint(t: &Transcript) -> String {
 
 impl Translation {
     pub fn new(video_id: Uuid, t: &Transcript, source: &str, target: &str, provider: &str, now: u64) -> Self {
+        Self::new_with_providers(video_id, t, source, target, vec![ProviderRef::legacy(provider)], now)
+    }
+
+    pub fn new_with_providers(video_id: Uuid, t: &Transcript, source: &str, target: &str, providers: Vec<ProviderRef>, now: u64) -> Self {
+        let provider = providers.first().map(|p| p.id.as_str()).unwrap_or("");
         let segments = t
             .segments
             .iter()
@@ -113,6 +125,7 @@ impl Translation {
             source_language: source.into(),
             target_language: target.into(),
             provider: provider.into(),
+            providers,
             transcript_fingerprint: fingerprint(t),
             created_at: now,
             updated_at: now,
@@ -120,19 +133,29 @@ impl Translation {
         }
     }
 
-    /// Konsistensi objektif berkas ini terhadap transkrip saat ini: versi skema, video, bahasa
-    /// tujuan, sidik jari, dan tiap segmen (id unik, waktu, dan teks asli persis seperti transkrip;
-    /// video/bahasa/provider segmen sama dengan kepala berkas). Sidik jari saja tidak cukup, karena
-    /// ia dihitung dari transkrip: berkas terjemahan yang segmennya diubah sendiri akan tetap lolos.
+    /// Kepala berkas efektif: skema 2 apa adanya; v1 menjadi satu provenans lama.
+    pub fn effective_refs(&self) -> Vec<ProviderRef> {
+        if self.schema_version == 1 {
+            vec![ProviderRef::legacy(&self.provider)]
+        } else {
+            self.providers.clone()
+        }
+    }
+
+    /// Konsistensi objektif berkas ini terhadap transkrip saat ini: versi skema
+    /// (1 atau 2), video, bahasa tujuan, sidik jari, kepala provider, dan tiap
+    /// segmen (id unik, waktu, teks asli persis, provider anggota kepala berkas,
+    /// dan konsistensi status/isi — `ok` tanpa teks tidak pernah sah). Sidik jari
+    /// saja tidak cukup, karena ia dihitung dari transkrip: berkas terjemahan yang
+    /// segmennya diubah sendiri akan tetap lolos.
     ///
-    /// Bahasa sumber dan provider sengaja tidak dicocokkan dengan konfigurasi saat ini di sini:
-    /// jalur baca tidak menerima parameter sumber/provider, dan provider bisa saja tidak
-    /// dikonfigurasi sama sekali. Menegakkan konfigurasi saat ini akan membuat hasil lama yang sah
-    /// hilang hanya karena provider diganti/dimatikan atau pengaturan sumber diubah. Pencocokan
-    /// sumber + provider (DECISIONS #33) tetap ditegakkan saat hasil dipakai ulang oleh job,
-    /// lewat [`Translation::is_valid_for`].
+    /// Bahasa sumber dan rantai sengaja tidak dicocokkan dengan konfigurasi saat
+    /// ini di sini: jalur baca tidak menerima parameter itu, dan provider bisa saja
+    /// tidak dikonfigurasi sama sekali. Hasil lama yang sah tidak boleh hilang hanya
+    /// karena provider diganti/dimatikan. Pencocokan sumber + mock/nyata ditegakkan
+    /// saat hasil dipakai ulang oleh job, lewat [`Translation::is_reusable_for`].
     pub fn matches_transcript(&self, video_id: Uuid, t: &Transcript, target: &str) -> bool {
-        if self.schema_version != SCHEMA_VERSION
+        if !matches!(self.schema_version, 1 | 2)
             || self.video_id != video_id
             || self.target_language != target
             || self.segments.len() != t.segments.len()
@@ -140,8 +163,17 @@ impl Translation {
         {
             return false;
         }
+        let refs = self.effective_refs();
+        if !providers::valid_refs(&refs) || refs[0].id != self.provider || (self.schema_version == 1 && !self.providers.is_empty()) {
+            return false;
+        }
         let mut ids = std::collections::HashSet::with_capacity(self.segments.len());
         self.segments.iter().zip(&t.segments).all(|(s, o)| {
+            let content_ok = match s.status {
+                SegmentStatus::Ok if s.text.trim().is_empty() => s.translation.as_deref() == Some(""),
+                SegmentStatus::Ok => s.translation.as_deref().map(|x| !x.trim().is_empty()).unwrap_or(false),
+                SegmentStatus::Pending | SegmentStatus::Failed => s.translation.is_none(),
+            };
             ids.insert(s.id)
                 && s.id == o.id
                 && s.video_id == self.video_id
@@ -150,13 +182,30 @@ impl Translation {
                 && s.text == o.text
                 && s.source_language == self.source_language
                 && s.target_language == self.target_language
-                && s.provider == self.provider
+                && refs.iter().any(|r| r.id == s.provider)
+                && content_ok
         })
     }
 
-    /// Apakah berkas ini masih berlaku untuk transkrip dan parameter ini (cache tidak lintas bahasa/versi).
+    /// Apakah berkas ini masih berlaku untuk transkrip dan provider utama ini (jalur lama).
     pub fn is_valid_for(&self, video_id: Uuid, t: &Transcript, source: &str, target: &str, provider: &str) -> bool {
         self.source_language == source && self.provider == provider && self.matches_transcript(video_id, t, target)
+    }
+
+    /// Apakah hasil ini boleh dilanjutkan/diakui oleh rantai sekarang: transkrip
+    /// dan bahasa sumber sama, dan mock tidak campur nyata. Rantai yang berubah
+    /// (cadangan ditambah, utama diganti) TIDAK membuang segmen `ok` lama;
+    /// provenansnya dipertahankan di kepala berkas.
+    pub fn is_reusable_for(&self, video_id: Uuid, t: &Transcript, source: &str, target: &str, current: &[ProviderRef]) -> bool {
+        self.source_language == source && self.matches_transcript(video_id, t, target) && providers::same_mockness(&self.effective_refs(), current)
+    }
+
+    /// Menyiapkan berkas lama untuk dilanjutkan: naik ke skema 2, utama = rantai
+    /// sekarang, provenans lama yang tidak lagi terkonfigurasi tetap dicatat.
+    pub fn prepare_resume(&mut self, current: &[ProviderRef]) {
+        self.providers = providers::merge_refs(current, &self.effective_refs());
+        self.provider = self.providers[0].id.clone();
+        self.schema_version = SCHEMA_VERSION;
     }
 
     pub fn count(&self, st: SegmentStatus) -> u32 {
@@ -172,6 +221,7 @@ impl Translation {
             source_language: self.source_language.clone(),
             target_language: self.target_language.clone(),
             provider: self.provider.clone(),
+            providers: self.effective_refs(),
             segment_count: self.segments.len() as u32,
             translated_count: self.count(SegmentStatus::Ok),
             failed_count: self.count(SegmentStatus::Failed),
@@ -202,7 +252,10 @@ fn fail(m: impl Into<String>) -> RunError {
     RunError::Failed(m.into())
 }
 
-fn apply(seg: &mut TranslatedSegment, r: Result<String, String>) {
+fn apply(seg: &mut TranslatedSegment, r: Result<String, String>, provider: Option<&str>) {
+    if let Some(p) = provider {
+        seg.provider = p.into();
+    }
     match r {
         Ok(t) => {
             seg.translation = Some(t);
@@ -239,6 +292,30 @@ async fn persist(st: &SharedState, tr: &mut Translation) -> Result<bool, RunErro
     Ok(true)
 }
 
+/// Satu kelompok segmen yang menunggu provider layak ke-`pos` (indeks ke daftar
+/// layak, bukan ke rantai). Batch TIDAK direncanakan untuk seluruh job di muka:
+/// kelompok dipecah ulang menurut batas provider yang benar-benar akan
+/// menerimanya, sehingga cadangan dengan batas lebih kecil menerima sub-batch
+/// yang sah dan item invalid hanya menyeret item itu sendiri ke fallback.
+#[derive(Clone)]
+struct Task {
+    indices: Vec<usize>,
+    pos: usize,
+    /// Sudah ada panggilan terminal untuk segmen ini (batch invalid/rejected
+    /// yang diisolasi belum terminal: segmen yang tak sempat diisolasi tetap
+    /// belum dicoba, bukan gagal).
+    attempted: bool,
+    circuit_blocked: bool,
+    last_error: Option<String>,
+    last_provider: Option<String>,
+}
+
+impl Task {
+    fn next(&self, indices: Vec<usize>) -> Self {
+        Self { indices, pos: self.pos + 1, ..self.clone() }
+    }
+}
+
 pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Result<(), RunError> {
     let media_id = job.media_id.ok_or_else(|| fail("Job tanpa media"))?;
     let (Some(source), Some(target)) = (param(job, "source"), param(job, "target")) else {
@@ -254,110 +331,165 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
     }
     let transcript = st.storage.load_transcript(media_id).await.map_err(|e| fail(e.to_string()))?.ok_or_else(|| fail("Transkrip belum tersedia. Buat transkrip terlebih dahulu."))?;
     engine.check_languages(&source, &target).map_err(fail)?;
-    let provider_id = engine.info().id.clone();
+    let current = engine.refs();
 
-    // Lanjutkan hasil yang masih berlaku (segmen valid tidak diterjemahkan ulang); selain itu mulai baru.
+    // Lanjutkan hasil yang masih berlaku (segmen valid tidak diterjemahkan ulang,
+    // juga bila rantai berubah); selain itu mulai baru.
     let mut tr = match st.storage.load_translation(media_id, &target).await.map_err(|e| fail(e.to_string()))? {
-        Some(t) if t.is_valid_for(media_id, &transcript, &source, &target, &provider_id) => t,
-        _ => Translation::new(media_id, &transcript, &source, &target, &provider_id, crate::db::now_secs()),
+        Some(mut t) if t.is_reusable_for(media_id, &transcript, &source, &target, &current) => {
+            t.prepare_resume(&current);
+            t
+        }
+        _ => Translation::new_with_providers(media_id, &transcript, &source, &target, current, crate::db::now_secs()),
     };
 
-    let pending: Vec<usize> = tr.segments.iter().enumerate().filter(|(_, s)| s.status != SegmentStatus::Ok).map(|(i, _)| i).collect();
+    let todo: Vec<usize> = tr.segments.iter().enumerate().filter(|(_, s)| s.status != SegmentStatus::Ok).map(|(i, _)| i).collect();
     let total = tr.segments.len().max(1) as f64;
-    let mut done = (tr.segments.len() - pending.len()) as f64;
-    let lens: Vec<usize> = pending.iter().map(|&i| tr.segments[i].text.chars().count()).collect();
-    let (max_items, max_chars) = (engine.info().max_batch_items, engine.info().max_batch_chars);
+    // Progres hanya menghitung segmen yang selesai ditentukan (ok/gagal) di job
+    // ini ditambah yang sudah ok sebelumnya; yang belum dicoba tidak dihitung.
+    let mut done = (tr.segments.len() - todo.len()) as f64;
+    let eligible = engine.eligible(&source, &target);
+    let session = ProviderSession::new(Capability::Translation, job.id, media_id, st.db.clone());
+    let mut stack: Vec<Task> = if todo.is_empty() {
+        vec![]
+    } else {
+        vec![Task { indices: todo, pos: 0, attempted: false, circuit_blocked: false, last_error: None, last_provider: None }]
+    };
+    let mut last_error: Option<String> = None;
+    let mut unattempted = 0usize;
+    let mut calls_since_save = 0usize;
 
-    let mut consecutive_failures = 0u32;
-    let mut last_provider_error: Option<ProviderError> = None;
-    let mut since_save = 0usize;
-    let mut aborted = false;
-
-    'batches: for batch in plan_batches(&lens, max_items, max_chars) {
+    while let Some(task) = stack.pop() {
         if cancel.is_cancelled() {
             persist(st, &mut tr).await?;
             return Err(RunError::Cancelled);
         }
-        let idxs: Vec<usize> = batch.iter().map(|&b| pending[b]).collect();
-        let texts: Vec<String> = idxs.iter().map(|&i| tr.segments[i].text.clone()).collect();
-
-        let res = tokio::select! {
-            _ = cancel.cancelled() => { persist(st, &mut tr).await?; return Err(RunError::Cancelled); }
-            r = engine.translate_batch(&texts, &source, &target) => r,
-        };
-        // Progres hanya menghitung segmen yang benar-benar dicoba: isolasi bisa berhenti
-        // di tengah batch setelah kegagalan berturut-turut, sisanya tetap "pending".
-        let mut attempted = idxs.len();
-        match res {
-            Ok(items) => {
-                consecutive_failures = 0;
-                for (&i, r) in idxs.iter().zip(items) {
-                    apply(&mut tr.segments[i], r);
+        if task.pos >= eligible.len() {
+            if task.attempted || !task.circuit_blocked {
+                let error = task.last_error.clone().unwrap_or_else(|| "Tidak ada provider terjemahan yang dapat melayani segmen ini.".into());
+                for &i in &task.indices {
+                    apply(&mut tr.segments[i], Err(error.clone()), task.last_provider.as_deref());
                 }
+                done += task.indices.len() as f64;
+            } else {
+                // Semua provider yang bisa melayaninya sedang terbuka circuit-nya:
+                // segmen tidak disentuh (pending tetap pending, gagal lama tetap gagal).
+                unattempted += task.indices.len();
             }
-            // Kontrak batch dilanggar / ditolak: isolasi segmen yang bermasalah dengan mengirim satu per satu.
-            Err(e @ (ProviderError::Invalid(_) | ProviderError::Rejected(_))) if idxs.len() > 1 => {
-                last_provider_error = Some(e);
-                attempted = 0;
-                for &i in &idxs {
-                    attempted += 1;
-                    let one = [tr.segments[i].text.clone()];
-                    let r = tokio::select! {
-                        _ = cancel.cancelled() => { persist(st, &mut tr).await?; return Err(RunError::Cancelled); }
-                        r = engine.translate_batch(&one, &source, &target) => r,
-                    };
+            st.jobs.set_progress(job.id, (done / total).min(0.99)).await;
+            continue;
+        }
+        let node_index = eligible[task.pos];
+        let node = &engine.nodes()[node_index];
+        if session.circuit_open(&node.info().id) {
+            let mut t = task.next(task.indices.clone());
+            t.circuit_blocked = true;
+            stack.push(t);
+            continue;
+        }
+        let (fitting, too_large): (Vec<usize>, Vec<usize>) =
+            task.indices.iter().partition(|&&i| node.fits(tr.segments[i].text.chars().count()));
+        if !too_large.is_empty() {
+            let mut t = task.next(too_large);
+            if t.last_error.is_none() {
+                t.last_error = Some("Teks segmen melebihi batas semua provider terjemahan yang layak.".into());
+            }
+            stack.push(t);
+        }
+        if fitting.is_empty() {
+            continue;
+        }
+        let lens: Vec<usize> = fitting.iter().map(|&i| tr.segments[i].text.chars().count()).collect();
+        let batches: Vec<Vec<usize>> = plan_batches(&lens, node.info().max_batch_items, node.info().max_batch_chars)
+            .into_iter()
+            .map(|b| b.into_iter().map(|x| fitting[x]).collect())
+            .collect();
+        if batches.len() > 1 {
+            for indices in batches.into_iter().rev() {
+                stack.push(Task { indices, ..task.clone() });
+            }
+            continue;
+        }
+        let indices = fitting;
+        let texts: Vec<String> = indices.iter().map(|&i| tr.segments[i].text.clone()).collect();
+        let provider_id = node.info().id.clone();
+        let result = engine.call_batch(&session, node_index, &texts, &source, &target, &cancel).await;
+        calls_since_save += 1;
+        match result {
+            CallResult::Cancelled => {
+                persist(st, &mut tr).await?;
+                return Err(RunError::Cancelled);
+            }
+            CallResult::CircuitOpen => {
+                let mut t = task.next(indices);
+                t.circuit_blocked = true;
+                stack.push(t);
+            }
+            CallResult::Done(Ok(items)) => {
+                // Item invalid hanya item itu yang fallback, dikelompokkan per pesan
+                // agar cadangan tetap menerimanya sebagai batch.
+                let mut invalid: Vec<(String, Vec<usize>)> = Vec::new();
+                for (&i, r) in indices.iter().zip(items) {
                     match r {
-                        Ok(mut v) => {
-                            consecutive_failures = 0;
-                            apply(&mut tr.segments[i], v.pop().unwrap_or_else(|| Err("hasil kosong".into())));
+                        Ok(text) => {
+                            apply(&mut tr.segments[i], Ok(text), Some(&provider_id));
+                            done += 1.0;
                         }
-                        Err(e) => {
-                            consecutive_failures += 1;
-                            apply(&mut tr.segments[i], Err(e.to_string()));
-                            last_provider_error = Some(e);
-                            if consecutive_failures >= MAX_CONSECUTIVE_PROVIDER_FAILURES {
-                                aborted = true;
-                                break;
-                            }
-                        }
+                        Err(e) => match invalid.iter_mut().find(|(m, _)| *m == e) {
+                            Some((_, group)) => group.push(i),
+                            None => invalid.push((e, vec![i])),
+                        },
                     }
                 }
-            }
-            Err(e) => {
-                consecutive_failures += 1;
-                for &i in &idxs {
-                    apply(&mut tr.segments[i], Err(e.to_string()));
+                for (error, group) in invalid.into_iter().rev() {
+                    last_error = Some(error.clone());
+                    let mut t = task.next(group);
+                    t.attempted = true;
+                    t.last_error = Some(error);
+                    t.last_provider = Some(provider_id.clone());
+                    stack.push(t);
                 }
-                last_provider_error = Some(e);
+            }
+            // Kontrak batch dilanggar / ditolak: isolasi satu per satu di provider
+            // yang sama lebih dulu (perilaku v0.4), baru yang gagal fallback.
+            CallResult::Done(Err(e @ (ProviderError::Invalid(_) | ProviderError::Rejected(_)))) if indices.len() > 1 => {
+                last_error = Some(e.to_string());
+                for i in indices.into_iter().rev() {
+                    stack.push(Task { indices: vec![i], ..task.clone() });
+                }
+            }
+            CallResult::Done(Err(e)) => {
+                last_error = Some(e.to_string());
+                let mut t = task.next(indices);
+                t.attempted = true;
+                t.last_error = Some(e.to_string());
+                t.last_provider = Some(provider_id);
+                stack.push(t);
             }
         }
-        done += attempted as f64;
         st.jobs.set_progress(job.id, (done / total).min(0.99)).await;
-        since_save += 1;
-        if since_save >= SAVE_EVERY_BATCHES {
+        if calls_since_save >= SAVE_EVERY_BATCHES {
             if !persist(st, &mut tr).await? {
                 return Err(fail("Media tidak ditemukan"));
             }
-            since_save = 0;
-        }
-        if aborted || consecutive_failures >= MAX_CONSECUTIVE_PROVIDER_FAILURES {
-            aborted = true;
-            break 'batches;
+            calls_since_save = 0;
         }
     }
 
-    // Segmen yang tak sempat dicoba (job dihentikan karena provider terus gagal) tetap "pending".
     if !persist(st, &mut tr).await? {
         return Err(fail("Media tidak ditemukan"));
     }
 
     let (failed, pending_left) = (tr.count(SegmentStatus::Failed), tr.count(SegmentStatus::Pending));
-    if aborted {
-        let why = last_provider_error.map(|e| e.to_string()).unwrap_or_default();
-        return Err(fail(format!("Penerjemahan dihentikan karena provider gagal berturut-turut. {} segmen sudah diterjemahkan dan disimpan; klik Coba lagi untuk melanjutkan. {why}", tr.count(SegmentStatus::Ok))));
+    if unattempted > 0 {
+        return Err(fail(format!(
+            "Penerjemahan dihentikan karena provider gagal berturut-turut. {} segmen sudah diterjemahkan dan disimpan, {unattempted} belum dicoba; klik Coba lagi untuk melanjutkan. {}",
+            tr.count(SegmentStatus::Ok),
+            last_error.unwrap_or_default()
+        )));
     }
     if failed > 0 || pending_left > 0 {
-        let sample = tr.segments.iter().find_map(|s| s.error.clone()).unwrap_or_default();
+        let sample = tr.segments.iter().find(|s| s.status == SegmentStatus::Failed).and_then(|s| s.error.clone()).unwrap_or_default();
         return Err(fail(format!("{failed} dari {} segmen gagal diterjemahkan. Hasil yang valid sudah disimpan; klik Coba lagi untuk mengulang yang gagal. {sample}", tr.segments.len())));
     }
     Ok(())

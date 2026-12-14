@@ -10,7 +10,7 @@ export function useTtsStatus(refreshKey: string | number = 0): TtsStatus | null 
     api
       .ttsStatus()
       .then((s) => !cancelled && setStatus(s))
-      .catch(() => !cancelled && setStatus({ configured: false, available: false, provider: null, default_voice: null, reason: 'Status provider TTS tidak dapat dimuat.' }));
+      .catch(() => !cancelled && setStatus({ configured: false, available: false, provider: null, providers: [], default_voice: null, retries: 0, reason: 'Status provider TTS tidak dapat dimuat.' }));
     return () => {
       cancelled = true;
     };

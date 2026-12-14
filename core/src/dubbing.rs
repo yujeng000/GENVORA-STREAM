@@ -1,4 +1,4 @@
-//! Job dubbing (v0.5): terjemahan v0.4 -> TTS per segmen -> sinkronisasi -> trek audio terpisah.
+//! Job dubbing (v0.5, rantai TTS + skema 2 di v0.6): terjemahan v0.4 -> TTS per segmen -> sinkronisasi -> trek audio terpisah.
 //!
 //! Berkas di `storage/audio/<id>/`: manifest `dubbing.<lang>.json`, audio segmen
 //! `dubbing.<lang>/seg-<id>.<ext>`, dan trek akhir `dubbing.<lang>.m4a`. File asli dan salinan
@@ -13,11 +13,12 @@ use crate::{
     audiosync::{self, Slot, SyncPlan},
     jobs::Job,
     media,
+    providers::{self, CallResult, Capability, ProviderRef, ProviderSession},
     storage::MediaRecord,
     transcode::{run_ffmpeg, RunError},
     transcript::Transcript,
     translate::{SegmentStatus, TranslatedSegment, Translation},
-    tts::{mock::pcm_wav, ProviderKind, TtsEngine, TtsProviderInfo, AUDIO_EXTENSIONS},
+    tts::{mock::pcm_wav, AudioValidationError, ProviderKind, TtsCallError, TtsEngine, TtsProviderInfo, AUDIO_EXTENSIONS},
     SharedState,
 };
 use serde::{Deserialize, Serialize};
@@ -26,9 +27,8 @@ use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 const SAVE_EVERY_SEGMENTS: usize = 5;
-const MAX_CONSECUTIVE_PROVIDER_FAILURES: u32 = 3;
 /// Progres job: sintesis 0..0,85 (segmen selesai/total), lalu sinkronisasi dan encode.
 const SYNTHESIS_SPAN: f64 = 0.85;
 const TRACK_SAMPLE_RATE: u32 = 48_000;
@@ -68,6 +68,10 @@ pub struct DubbedSegment {
     pub audio_duration_secs: Option<f64>,
     /// Tempo yang dipakai di trek (1,0..=1,25); `None` bila segmen tidak masuk trek.
     pub tempo: Option<f64>,
+    /// Skema 2: provider yang menghasilkan audio ini (atau terakhir mencobanya
+    /// bila gagal); `None` untuk pending/skipped dan berkas v1.
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -76,11 +80,18 @@ pub struct Dubbing {
     pub video_id: Uuid,
     pub source_language: String,
     pub target_language: String,
+    /// Provider utama rantai saat manifest dibuat/dilanjutkan (field lama).
     pub provider: String,
-    /// `mock` berarti nada tiruan, bukan suara; UI wajib menandainya.
+    /// Skema 2: rantai sekarang lalu provenans lama. V1 tidak punya field ini.
+    #[serde(default)]
+    pub providers: Vec<ProviderRef>,
+    /// `mock` berarti nada tiruan, bukan suara; UI wajib menandainya. Untuk
+    /// skema 2 ini batas atas kepala berkas: `remote` bila ada provider remote
+    /// yang terkonfigurasi/tercatat, walau segmen akhirnya dilayani lokal —
+    /// teks memang bisa saja sudah dikirim ke cadangan itu sebelum gagal.
     pub provider_kind: ProviderKind,
     pub voice: Option<String>,
-    /// Sidik jari terjemahan + provider + suara. Dubbing hanya berlaku bila ketiganya sama persis.
+    /// Sidik jari isi terjemahan + suara (skema 2; v1 juga memuat provider).
     pub fingerprint: String,
     pub created_at: u64,
     pub updated_at: u64,
@@ -95,6 +106,8 @@ pub struct Dubbing {
 pub struct DubbingInfo {
     pub target_language: String,
     pub provider: String,
+    #[serde(default)]
+    pub providers: Vec<ProviderRef>,
     pub provider_kind: ProviderKind,
     pub voice: Option<String>,
     pub segment_count: u32,
@@ -113,26 +126,61 @@ pub fn usable_translation(s: &TranslatedSegment) -> Option<&str> {
     (s.status == SegmentStatus::Ok).then(|| s.translation.as_deref().map(str::trim).filter(|t| !t.is_empty())).flatten()
 }
 
-/// Sidik jari isi terjemahan (termasuk status tiap segmen) + provider TTS + suara.
-/// Terjemahan yang berubah sedikit saja (mis. segmen gagal kemudian berhasil) menghasilkan
-/// sidik jari baru, sehingga dubbing lama tidak pernah disajikan seolah-olah masih segar.
-pub fn fingerprint(t: &Translation, provider: &str, voice: Option<&str>) -> String {
-    let mut h = Sha256::new();
-    h.update(SCHEMA_VERSION.to_le_bytes());
-    for part in [&t.source_language, &t.target_language, &t.provider, &t.transcript_fingerprint] {
+fn hash_parts(h: &mut Sha256, parts: &[&str]) {
+    for part in parts {
         h.update((part.len() as u64).to_le_bytes());
         h.update(part.as_bytes());
     }
-    h.update((provider.len() as u64).to_le_bytes());
-    h.update(provider.as_bytes());
+}
+
+fn hash_voice(h: &mut Sha256, voice: Option<&str>) {
     match voice {
         Some(v) => {
             h.update([1u8]);
-            h.update((v.len() as u64).to_le_bytes());
-            h.update(v.as_bytes());
+            hash_parts(h, &[v]);
         }
         None => h.update([0u8]),
     }
+}
+
+fn hex(h: Sha256) -> String {
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Sidik jari skema 2: isi dan status terjemahan, bahasa, sidik jari transkrip,
+/// dan suara — BUKAN kepala provider terjemahan dan BUKAN rantai TTS. Menambah
+/// cadangan atau mengganti utama karena itu tidak membuang dubbing yang sah,
+/// sedangkan terjemahan yang berubah sedikit saja (mis. segmen gagal kemudian
+/// berhasil) atau suara lain tetap menghasilkan sidik jari baru.
+pub fn fingerprint(t: &Translation, voice: Option<&str>) -> String {
+    let mut h = Sha256::new();
+    h.update(SCHEMA_VERSION.to_le_bytes());
+    hash_parts(&mut h, &[&t.source_language, &t.target_language, &t.transcript_fingerprint]);
+    hash_voice(&mut h, voice);
+    for s in &t.segments {
+        h.update(s.id.to_le_bytes());
+        h.update(s.start.to_bits().to_le_bytes());
+        h.update(s.end.to_bits().to_le_bytes());
+        hash_parts(&mut h, &[&s.text]);
+        h.update([match s.status { SegmentStatus::Pending => 0u8, SegmentStatus::Ok => 1, SegmentStatus::Failed => 2 }]);
+        match &s.translation {
+            Some(x) => {
+                h.update([1u8]);
+                hash_parts(&mut h, &[x]);
+            }
+            None => h.update([0u8]),
+        }
+    }
+    hex(h)
+}
+
+/// Sidik jari v1 persis seperti ditulis v0.5 (termasuk provider terjemahan dan
+/// TTS), hanya untuk memvalidasi manifest lama sebelum dimigrasi saat resume.
+fn fingerprint_v1(t: &Translation, provider: &str, voice: Option<&str>) -> String {
+    let mut h = Sha256::new();
+    h.update(1u32.to_le_bytes());
+    hash_parts(&mut h, &[&t.source_language, &t.target_language, &t.provider, &t.transcript_fingerprint, provider]);
+    hash_voice(&mut h, voice);
     for s in &t.segments {
         h.update(s.id.to_le_bytes());
         h.update(s.start.to_bits().to_le_bytes());
@@ -141,13 +189,23 @@ pub fn fingerprint(t: &Translation, provider: &str, voice: Option<&str>) -> Stri
         match &s.translation {
             Some(x) => {
                 h.update([1u8]);
-                h.update((x.len() as u64).to_le_bytes());
-                h.update(x.as_bytes());
+                hash_parts(&mut h, &[x]);
             }
             None => h.update([0u8]),
         }
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex(h)
+}
+
+/// Batas atas jenis kepala berkas (lihat `Dubbing::provider_kind`).
+fn header_kind(refs: &[ProviderRef]) -> ProviderKind {
+    if refs.iter().any(ProviderRef::is_mock) {
+        ProviderKind::Mock
+    } else if refs.iter().any(|r| r.kind == Some(ProviderKind::Remote)) {
+        ProviderKind::Remote
+    } else {
+        ProviderKind::Local
+    }
 }
 
 /// Durasi media untuk slot dan trek: ffprobe saat upload, selain itu durasi transkrip/segmen terakhir.
@@ -158,6 +216,10 @@ pub fn media_duration(rec: &MediaRecord, t: &Transcript) -> Option<f64> {
 
 impl Dubbing {
     pub fn new(video_id: Uuid, t: &Translation, duration: f64, provider: &TtsProviderInfo, voice: Option<&str>, now: u64) -> Self {
+        Self::new_with_providers(video_id, t, duration, vec![ProviderRef::new(&provider.id, &provider.name, provider.kind)], voice, now)
+    }
+
+    pub fn new_with_providers(video_id: Uuid, t: &Translation, duration: f64, providers: Vec<ProviderRef>, voice: Option<&str>, now: u64) -> Self {
         let starts: Vec<f64> = t.segments.iter().map(|s| s.start).collect();
         let segments = t
             .segments
@@ -179,6 +241,7 @@ impl Dubbing {
                     audio_file: None,
                     audio_duration_secs: None,
                     tempo: None,
+                    provider: None,
                 }
             })
             .collect();
@@ -187,10 +250,11 @@ impl Dubbing {
             video_id,
             source_language: t.source_language.clone(),
             target_language: t.target_language.clone(),
-            provider: provider.id.clone(),
-            provider_kind: provider.kind,
+            provider: providers.first().map(|p| p.id.clone()).unwrap_or_default(),
+            provider_kind: header_kind(&providers),
+            providers,
             voice: voice.map(str::to_string),
-            fingerprint: fingerprint(t, &provider.id, voice),
+            fingerprint: fingerprint(t, voice),
             created_at: now,
             updated_at: now,
             track_file: None,
@@ -199,21 +263,36 @@ impl Dubbing {
         }
     }
 
-    /// Apakah manifest ini masih berlaku untuk terjemahan, durasi media, provider, dan suara ini.
+    pub fn effective_refs(&self) -> Vec<ProviderRef> {
+        if self.schema_version == 1 {
+            vec![ProviderRef { id: self.provider.clone(), name: self.provider.clone(), kind: Some(self.provider_kind) }]
+        } else {
+            self.providers.clone()
+        }
+    }
+
+    /// Konsistensi objektif manifest (skema 1 atau 2) terhadap terjemahan segar
+    /// dan durasi media, tanpa mencocokkan konfigurasi sekarang.
     ///
     /// Sidik jari saja tidak cukup (ia dihitung dari terjemahan, jadi manifest yang segmennya
     /// diubah sendiri tetap lolos — cacat yang sama seperti terjemahan v0.4 sebelum diperbaiki):
     /// kepala berkas, tiap segmen (id, video, waktu, teks asli, teks terjemahan, slot hasil
-    /// hitung ulang), dan konsistensi status/berkas/tempo ikut divalidasi.
-    pub fn is_valid_for(&self, t: &Translation, duration: f64, provider: &str, voice: Option<&str>) -> bool {
-        if self.schema_version != SCHEMA_VERSION
+    /// hitung ulang, provider anggota kepala berkas), dan konsistensi status/berkas/tempo
+    /// ikut divalidasi. V1 divalidasi dengan sidik jari v1-nya sendiri.
+    pub fn matches_translation(&self, t: &Translation, duration: f64) -> bool {
+        let refs = self.effective_refs();
+        let fingerprint_ok = match self.schema_version {
+            1 => self.providers.is_empty() && self.fingerprint == fingerprint_v1(t, &self.provider, self.voice.as_deref()),
+            2 => self.fingerprint == fingerprint(t, self.voice.as_deref()) && self.provider_kind == header_kind(&refs),
+            _ => false,
+        };
+        if !fingerprint_ok
+            || !providers::valid_refs(&refs)
+            || refs[0].id != self.provider
             || self.video_id != t.video_id
             || self.source_language != t.source_language
             || self.target_language != t.target_language
-            || self.provider != provider
-            || self.voice.as_deref() != voice
             || self.segments.len() != t.segments.len()
-            || self.fingerprint != fingerprint(t, provider, voice)
             || self.track_file.is_some() != self.track_duration_secs.is_some()
             || self.track_file.as_deref().map(|f| f != format!("dubbing.{}.m4a", self.target_language)).unwrap_or(false)
             || self.track_duration_secs.map(|d| !d.is_finite() || d <= 0.0).unwrap_or(false)
@@ -232,6 +311,16 @@ impl Dubbing {
                 DubbedSegmentStatus::Pending | DubbedSegmentStatus::Failed => usable.is_some() && no_audio,
                 DubbedSegmentStatus::Skipped => usable.is_none() && no_audio,
             };
+            let provider_ok = if self.schema_version == 1 {
+                s.provider.is_none()
+            } else {
+                s.provider.as_deref().map(|p| refs.iter().any(|r| r.id == p)).unwrap_or(true)
+                    && match s.status {
+                        DubbedSegmentStatus::Ok | DubbedSegmentStatus::Unsyncable => s.provider.is_some(),
+                        DubbedSegmentStatus::Pending | DubbedSegmentStatus::Skipped => s.provider.is_none(),
+                        DubbedSegmentStatus::Failed => true,
+                    }
+            };
             s.id == o.id
                 && s.video_id == self.video_id
                 && s.start == o.start
@@ -241,7 +330,39 @@ impl Dubbing {
                 && s.slot_start == slot.start
                 && s.slot_end == slot.end
                 && status_ok
+                && provider_ok
         })
+    }
+
+    /// Jalur lama: manifest untuk provider utama dan suara ini persis.
+    pub fn is_valid_for(&self, t: &Translation, duration: f64, provider: &str, voice: Option<&str>) -> bool {
+        self.provider == provider && self.voice.as_deref() == voice && self.matches_translation(t, duration)
+    }
+
+    /// Apakah manifest boleh dilanjutkan/diakui rantai sekarang: isi terjemahan
+    /// dan suara sama, mock tidak campur nyata. Rantai yang berubah tidak
+    /// membuang audio yang sah.
+    pub fn is_reusable_for(&self, t: &Translation, duration: f64, current: &[ProviderRef], voice: Option<&str>) -> bool {
+        self.voice.as_deref() == voice && self.matches_translation(t, duration) && providers::same_mockness(&self.effective_refs(), current)
+    }
+
+    /// Migrasi saat resume: v1 mendapat provider segmen dari kepala berkasnya
+    /// (yang memang satu-satunya provider saat itu) dan sidik jari v2; rantai
+    /// sekarang menjadi utama dan provenans lama tetap dicatat.
+    pub fn prepare_resume(&mut self, current: &[ProviderRef], t: &Translation) {
+        if self.schema_version == 1 {
+            let old = self.provider.clone();
+            for s in &mut self.segments {
+                if matches!(s.status, DubbedSegmentStatus::Ok | DubbedSegmentStatus::Unsyncable | DubbedSegmentStatus::Failed) {
+                    s.provider = Some(old.clone());
+                }
+            }
+        }
+        self.providers = providers::merge_refs(current, &self.effective_refs());
+        self.provider = self.providers[0].id.clone();
+        self.provider_kind = header_kind(&self.providers);
+        self.schema_version = SCHEMA_VERSION;
+        self.fingerprint = fingerprint(t, self.voice.as_deref());
     }
 
     pub fn count(&self, st: DubbedSegmentStatus) -> u32 {
@@ -257,6 +378,7 @@ impl Dubbing {
         DubbingInfo {
             target_language: self.target_language.clone(),
             provider: self.provider.clone(),
+            providers: self.effective_refs(),
             provider_kind: self.provider_kind,
             voice: self.voice.clone(),
             segment_count: self.segments.len() as u32,
@@ -335,8 +457,7 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
     if !eff.options.dubbing_enabled {
         return Err(fail("Dubbing dimatikan untuk video ini. Nyalakan lagi lalu klik Coba lagi."));
     }
-    engine.check_language(&target).map_err(fail)?;
-    engine.check_voice(voice.as_deref()).map_err(fail)?;
+    engine.check(&target, voice.as_deref()).map_err(fail)?;
     let transcript = st.storage.load_transcript(media_id).await.map_err(|e| fail(e.to_string()))?.ok_or_else(|| fail("Transkrip belum tersedia. Buat transkrip dan terjemahan terlebih dahulu."))?;
     let translation = st.storage.load_translation(media_id, &target).await.map_err(|e| fail(e.to_string()))?.ok_or_else(|| fail("Terjemahan belum tersedia. Buat terjemahan terlebih dahulu."))?;
     if !translation.matches_transcript(media_id, &transcript, &target) {
@@ -347,10 +468,15 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
     }
     let duration = media_duration(&rec, &transcript).ok_or_else(|| fail("Durasi media tidak diketahui, jadi trek dubbing tidak dapat disinkronkan."))?;
 
-    // Lanjutkan manifest yang masih berlaku; selain itu mulai baru (cache tidak lintas terjemahan/provider/suara).
+    let current = engine.refs();
+    // Lanjutkan manifest yang masih berlaku (v1 dimigrasi di sini); selain itu
+    // mulai baru (cache tidak lintas isi terjemahan/suara/mock-nyata).
     let mut dub = match st.storage.load_dubbing(media_id, &target).await.map_err(|e| fail(e.to_string()))? {
-        Some(d) if d.is_valid_for(&translation, duration, &engine.info().id, voice.as_deref()) => d,
-        _ => Dubbing::new(media_id, &translation, duration, engine.info(), voice.as_deref(), crate::db::now_secs()),
+        Some(mut d) if d.is_reusable_for(&translation, duration, &current, voice.as_deref()) => {
+            d.prepare_resume(&current, &translation);
+            d
+        }
+        _ => Dubbing::new_with_providers(media_id, &translation, duration, current, voice.as_deref(), crate::db::now_secs()),
     };
     // Segmen `ok` yang berkas audionya hilang/kosong bukan cache yang valid.
     for i in 0..dub.segments.len() {
@@ -366,6 +492,7 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
                 seg.audio_file = None;
                 seg.audio_duration_secs = None;
                 seg.tempo = None;
+                seg.provider = None;
             }
         }
     }
@@ -377,10 +504,11 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
     let mut done = (dub.segments.len() - todo.len()) as f64;
     st.jobs.set_progress(job.id, SYNTHESIS_SPAN * done / total).await;
 
-    let mut consecutive_failures = 0u32;
+    let eligible = engine.eligible(&target, voice.as_deref());
+    let session = ProviderSession::new(Capability::Tts, job.id, media_id, st.db.clone());
     let mut last_error: Option<String> = None;
     let mut since_save = 0usize;
-    let mut aborted = false;
+    let mut unattempted = 0usize;
 
     for i in todo {
         if cancel.is_cancelled() {
@@ -388,45 +516,87 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
             return Err(RunError::Cancelled);
         }
         let text = dub.segments[i].translation.clone().unwrap_or_default();
-        let res = tokio::select! {
-            _ = cancel.cancelled() => { persist(st, &mut dub).await?; return Err(RunError::Cancelled); }
-            r = engine.synthesize(&text, &target, voice.as_deref()) => r,
-        };
+        let seg_id = dub.segments[i].id;
         let old_file = segment_path(st, &dub, &dub.segments[i]);
-        let outcome: Result<(String, f64), String> = match res {
-            Err(e) => Err(e.to_string()),
-            Ok(audio) => {
-                let name = format!("seg-{}.{}", dub.segments[i].id, audio.extension);
-                let (tmp, path) = (seg_dir.join(format!("seg-{}.tmp", dub.segments[i].id)), seg_dir.join(&name));
-                let written = async {
-                    tokio::fs::write(&tmp, &audio.bytes).await.map_err(|e| e.to_string())?;
-                    tokio::fs::rename(&tmp, &path).await.map_err(|e| e.to_string())
-                }
-                .await;
-                match written {
-                    Err(e) => {
-                        let _ = tokio::fs::remove_file(&tmp).await;
-                        Err(format!("Audio segmen tidak dapat disimpan: {e}"))
+        // Satu segmen menuruni rantai: retry/circuit/riwayat di engine, ffprobe
+        // termasuk percobaan yang sama, dan hanya audio yang lolos ffprobe yang
+        // berhenti di provider itu. `unsyncable` ditentukan sesudahnya dan
+        // TIDAK fallback: audionya sah, hanya tidak muat.
+        let mut outcome: Option<Result<(String, f64, String), (String, Option<String>)>> = None;
+        let mut attempted = false;
+        let mut circuit_blocked = false;
+        let mut failure: Option<(String, Option<String>)> = None;
+        for &node_index in &eligible {
+            let provider_id = engine.nodes()[node_index].info().id.clone();
+            let dir = seg_dir.clone();
+            let validate = move |audio: crate::tts::SynthesizedAudio| {
+                let dir = dir.clone();
+                Box::pin(async move {
+                    let name = format!("seg-{seg_id}.{}", audio.extension);
+                    let (tmp, path) = (dir.join(format!("seg-{seg_id}.tmp")), dir.join(&name));
+                    let written = async {
+                        tokio::fs::write(&tmp, &audio.bytes).await.map_err(|e| e.to_string())?;
+                        tokio::fs::rename(&tmp, &path).await.map_err(|e| e.to_string())
                     }
-                    Ok(()) => match media::probe_duration(&path).await {
-                        Ok(secs) => Ok((name, secs)),
+                    .await;
+                    match written {
                         Err(e) => {
-                            let _ = tokio::fs::remove_file(&path).await;
-                            Err(format!("Audio dari provider TTS tidak valid: {e}"))
+                            let _ = tokio::fs::remove_file(&tmp).await;
+                            Err(AudioValidationError::Local(format!("Audio segmen tidak dapat disimpan: {e}")))
                         }
-                    },
+                        Ok(()) => match media::probe_duration(&path).await {
+                            Ok(secs) => Ok((name, secs)),
+                            Err(e) => {
+                                let _ = tokio::fs::remove_file(&path).await;
+                                Err(AudioValidationError::Invalid(format!("audio dari provider TTS tidak valid: {e}")))
+                            }
+                        },
+                    }
+                }) as crate::translation::BoxFuture<'static, Result<(String, f64), AudioValidationError>>
+            };
+            match engine.call_validated(&session, node_index, &text, &target, voice.as_deref(), &cancel, validate).await {
+                CallResult::Cancelled => {
+                    persist(st, &mut dub).await?;
+                    return Err(RunError::Cancelled);
+                }
+                CallResult::CircuitOpen => circuit_blocked = true,
+                CallResult::Done(Ok((name, secs))) => {
+                    outcome = Some(Ok((name, secs, provider_id)));
+                    break;
+                }
+                CallResult::Done(Err(TtsCallError::Local(m))) => {
+                    // Disk lokal, bukan provider: fallback tidak akan menolong.
+                    outcome = Some(Err((m, Some(provider_id))));
+                    break;
+                }
+                CallResult::Done(Err(TtsCallError::Provider(e))) => {
+                    attempted = true;
+                    failure = Some((e.to_string(), Some(provider_id)));
                 }
             }
+        }
+        let outcome = outcome.or_else(|| {
+            if attempted {
+                failure.map(Err)
+            } else if circuit_blocked {
+                None // belum dicoba: status lama tidak disentuh
+            } else {
+                Some(Err(("Tidak ada provider TTS yang dapat melayani segmen ini.".into(), None)))
+            }
+        });
+        let Some(outcome) = outcome else {
+            unattempted += 1;
+            continue;
         };
         match outcome {
-            Ok((name, secs)) => {
-                consecutive_failures = 0;
+            Ok((name, secs, provider_id)) => {
                 if let Some(old) = old_file.filter(|p| p.file_name().map(|n| n != name.as_str()).unwrap_or(false)) {
                     let _ = tokio::fs::remove_file(old).await; // ekstensi berubah: jangan tinggalkan berkas lama
                 }
                 let seg = &mut dub.segments[i];
                 seg.audio_file = Some(name);
                 seg.audio_duration_secs = Some(secs);
+                seg.provider = Some(provider_id);
                 match audiosync::plan(Slot { start: seg.slot_start, end: seg.slot_end }, secs) {
                     SyncPlan::Fit { tempo, .. } => {
                         seg.status = DubbedSegmentStatus::Ok;
@@ -440,12 +610,12 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
                     }
                 }
             }
-            Err(e) => {
-                consecutive_failures += 1;
+            Err((e, provider_id)) => {
                 if let Some(old) = old_file {
                     let _ = tokio::fs::remove_file(old).await;
                 }
                 last_error = Some(e.clone());
+                dub.segments[i].provider = provider_id;
                 mark_failed(&mut dub.segments[i], e);
             }
         }
@@ -456,11 +626,8 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
             persist(st, &mut dub).await?;
             since_save = 0;
         }
-        if consecutive_failures >= MAX_CONSECUTIVE_PROVIDER_FAILURES {
-            aborted = true;
-            break; // segmen yang tak sempat dicoba tetap pending
-        }
     }
+    let aborted = unattempted > 0;
 
     // Trek dibangun dari segmen yang berhasil walau ada yang gagal; tanpa segmen berhasil tidak ada trek.
     if dub.count(DubbedSegmentStatus::Ok) > 0 {
@@ -642,19 +809,28 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_covers_translation_provider_and_voice() {
+    fn fingerprint_v2_covers_content_and_voice_but_not_providers_or_chain() {
         let tr = translation();
-        let base = fingerprint(&tr, "mock", None);
-        assert_eq!(base, fingerprint(&tr, "mock", None));
-        assert_ne!(base, fingerprint(&tr, "local", None), "provider lain");
-        assert_ne!(base, fingerprint(&tr, "mock", Some("mock-tone")), "suara lain");
+        let base = fingerprint(&tr, None);
+        assert_eq!(base, fingerprint(&tr, None));
+        // Kepala/segmen provider terjemahan dan rantai TTS bukan isi: menambah
+        // cadangan tidak boleh membuang dubbing yang sah.
+        let mut reheaded = tr.clone();
+        reheaded.provider = "nllb".into();
+        reheaded.providers = vec![ProviderRef::new("nllb", "NLLB", ProviderKind::Local), ProviderRef::new("hymt3", "Hy", ProviderKind::Local)];
+        reheaded.segments[0].provider = "hymt3".into();
+        assert_eq!(base, fingerprint(&reheaded, None));
+        assert_ne!(base, fingerprint(&tr, Some("mock-tone")), "suara lain");
         let mut changed = tr.clone();
         changed.segments[1].translation = Some("Kedua".into());
         changed.segments[1].status = SegmentStatus::Ok;
-        assert_ne!(base, fingerprint(&changed, "mock", None), "segmen gagal yang kemudian berhasil mengubah sidik jari");
+        assert_ne!(base, fingerprint(&changed, None), "segmen gagal yang kemudian berhasil mengubah sidik jari");
         let mut retimed = tr.clone();
         retimed.segments[0].end = 2.5;
-        assert_ne!(base, fingerprint(&retimed, "mock", None));
+        assert_ne!(base, fingerprint(&retimed, None));
+        let mut reworded = tr.clone();
+        reworded.segments[0].text = "Hello!".into();
+        assert_ne!(base, fingerprint(&reworded, None), "teks asli ikut dihitung");
     }
 
     #[test]
@@ -667,9 +843,10 @@ mod tests {
         d.segments[0].audio_file = Some("seg-0.wav".into());
         d.segments[0].audio_duration_secs = Some(1.0);
         d.segments[0].tempo = Some(1.0);
+        d.segments[0].provider = Some("mock".into());
         assert!(d.is_valid_for(&tr, 9.0, "mock", None));
         assert!(!d.is_valid_for(&tr, 12.0, "mock", None), "slot tidak cocok dengan durasi media");
-        assert!(!d.is_valid_for(&tr, 9.0, "local", None), "provider lain");
+        assert!(!d.is_valid_for(&tr, 9.0, "local", None), "utama lain pada jalur lama");
         // Sidik jari tetap sama pada semua mutasi ini (ia dihitung dari terjemahan).
         let mutations: Vec<fn(&mut Dubbing)> = vec![
             |d| d.video_id = Uuid::new_v4(),
@@ -684,6 +861,12 @@ mod tests {
             |d| d.track_file = Some("dubbing.id.m4a".into()),
             |d| { d.track_file = Some("../original.mp4".into()); d.track_duration_secs = Some(9.0); },
             |d| d.schema_version = 99,
+            |d| d.segments[0].provider = Some("asing".into()),
+            |d| d.segments[0].provider = None,
+            |d| d.segments[2].provider = Some("mock".into()),
+            |d| d.providers.push(ProviderRef::new("local", "Local", ProviderKind::Local)),
+            |d| d.provider_kind = ProviderKind::Local,
+            |d| d.providers.clear(),
         ];
         for (i, m) in mutations.iter().enumerate() {
             let mut x = d.clone();
@@ -691,6 +874,43 @@ mod tests {
             assert_eq!(x.fingerprint, d.fingerprint);
             assert!(!x.is_valid_for(&tr, 9.0, "mock", None), "mutasi {i} harus ditolak");
         }
+    }
+
+    #[test]
+    fn v1_manifest_reads_migrates_on_resume_and_mock_never_mixes_with_real() {
+        let tr = translation();
+        let local = ProviderRef::new("local", "Local", ProviderKind::Local);
+        let local2 = ProviderRef::new("local2", "Local 2", ProviderKind::Remote);
+        let mut d = Dubbing::new_with_providers(Uuid::nil(), &tr, 9.0, vec![local.clone()], None, 5);
+        d.segments[0].status = DubbedSegmentStatus::Ok;
+        d.segments[0].audio_file = Some("seg-0.wav".into());
+        d.segments[0].audio_duration_secs = Some(1.0);
+        d.segments[0].tempo = Some(1.0);
+        // Turunkan persis ke bentuk v0.5: tanpa providers/provider segmen, sidik jari v1.
+        d.schema_version = 1;
+        d.providers.clear();
+        d.fingerprint = fingerprint_v1(&tr, "local", None);
+        assert!(d.matches_translation(&tr, 9.0), "v1 tetap dibaca");
+        assert_eq!(d.info().providers.len(), 1);
+        let json = serde_json::to_value(&d).unwrap();
+        let mut old = json.clone();
+        old.as_object_mut().unwrap().remove("providers");
+        for seg in old["segments"].as_array_mut().unwrap() {
+            seg.as_object_mut().unwrap().remove("provider");
+        }
+        let mut d: Dubbing = serde_json::from_value(old).unwrap();
+        assert!(d.matches_translation(&tr, 9.0), "JSON v1 tanpa field baru");
+
+        assert!(d.is_reusable_for(&tr, 9.0, &[local.clone(), local2.clone()], None), "cadangan ditambah");
+        assert!(!d.is_reusable_for(&tr, 9.0, &[local.clone()], Some("suara-lain")), "suara berubah");
+        assert!(!d.is_reusable_for(&tr, 9.0, &[ProviderRef::new("mock", "Mock", ProviderKind::Mock)], None), "nyata tidak campur mock");
+        d.prepare_resume(&[local, local2], &tr);
+        assert_eq!(d.schema_version, 2);
+        assert_eq!(d.segments[0].provider.as_deref(), Some("local"), "provenans v1 dari kepala berkas");
+        assert_eq!(d.segments[2].provider, None, "pending belum punya provider");
+        assert_eq!(d.fingerprint, fingerprint(&tr, None));
+        assert_eq!(d.provider_kind, ProviderKind::Remote, "batas atas: ada cadangan remote terkonfigurasi");
+        assert!(d.matches_translation(&tr, 9.0));
     }
 
     #[test]

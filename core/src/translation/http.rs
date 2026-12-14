@@ -40,12 +40,13 @@ pub fn parse_base_url_var(url: &str, var: &str) -> Result<(String, bool), String
 }
 
 /// Alamat provider dari konfigurasi: URL bawaan bila kosong; host non-loopback hanya dengan persetujuan eksplisit.
-pub fn resolve_addr(cfg: &crate::config::TranslationConfig, default_url: &str) -> Result<(String, bool), String> {
-    let (addr, loopback) = parse_base_url(cfg.url.as_deref().unwrap_or(default_url))?;
+pub fn resolve_addr(cfg: &crate::config::TranslationProviderConfig, default_url: &str) -> Result<(String, bool), String> {
+    let (addr, loopback) = parse_base_url_var(cfg.url.as_deref().unwrap_or(default_url), &format!("{}_URL", cfg.env_prefix))?;
     if !loopback && !cfg.allow_remote {
-        return Err("GENVORA_TRANSLATION_URL bukan loopback. Teks transkrip akan dikirim lewat jaringan tanpa enkripsi; \
-                    set GENVORA_TRANSLATION_ALLOW_REMOTE=1 hanya bila Anda memahami dan menyetujuinya."
-            .into());
+        return Err(format!(
+            "{}_URL bukan loopback. Teks transkrip akan dikirim lewat jaringan tanpa enkripsi; set {}_ALLOW_REMOTE=1 hanya bila Anda memahami dan menyetujuinya.",
+            cfg.env_prefix, cfg.env_prefix
+        ));
     }
     Ok((addr, loopback))
 }

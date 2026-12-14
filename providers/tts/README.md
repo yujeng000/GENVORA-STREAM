@@ -1,6 +1,6 @@
-# Provider TTS (v0.5)
+# Provider TTS (v0.5; rantai v0.6)
 
-Dua provider di `core/src/tts/`. Tanpa konfigurasi, dubbing mati.
+Provider `mock`, `local`, dan `local2` (worker kedua) di `core/src/tts/`. Tanpa konfigurasi, dubbing mati.
 
 ## mock — tiruan
 
@@ -32,5 +32,13 @@ sebagai Bearer hanya ke worker itu, dibersihkan dari pesan error, tidak pernah k
 `GENVORA_TTS_VOICE`, `GENVORA_TTS_TIMEOUT_SECS` (default 60, dijepit 1-600),
 `GENVORA_TTS_ALLOW_REMOTE=1`. Hanya `http://`; loopback default, host lain hanya opt-in karena
 teks terjemahan dikirim tanpa enkripsi. Daftar bahasa/suara local tidak dikarang backend
-(kosong = worker yang menolak bila tidak mendukung). Fallback/prioritas antarprovider (v0.6)
-belum ada.
+(kosong = worker yang menolak bila tidak mendukung). Fallback v0.6 ada di bawah.
+
+## Rantai dan fallback (v0.6)
+
+`GENVORA_TTS_PROVIDERS=local,local2` dengan `GENVORA_TTS_LOCAL_URL` dan
+`GENVORA_TTS_LOCAL2_URL` (plus `*_API_KEY`/`*_TIMEOUT_SECS`/`*_ALLOW_REMOTE` per provider;
+`GENVORA_TTS_VOICE` tetap global). Mock hanya boleh tunggal. Fallback nyata butuh **dua worker
+yang benar-benar berjalan**; bila engine/suaranya berbeda, suara antar-segmen bisa berganti.
+Audio yang gagal ffprobe ikut fallback; segmen `unsyncable` tetap hening + subtitle. Belum ada
+engine/suara nyata yang dibundel atau teruji; biaya/kuota tidak tersedia.

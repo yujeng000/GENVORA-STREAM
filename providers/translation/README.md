@@ -1,4 +1,4 @@
-# Mesin terjemahan lokal (v0.4)
+# Mesin terjemahan lokal (v0.4; rantai v0.6)
 
 Terjemahan berjalan di mesin Anda sendiri; tidak ada layanan berbayar dan tidak ada teks yang dikirim ke internet.
 Pilih satu lewat `GENVORA_TRANSLATION_PROVIDER` (di `.env`). Tanpa nilai itu, terjemahan mati.
@@ -44,3 +44,13 @@ Parameter sampling mengikuti Modelfile model itu. Status di UI memeriksa apakah 
 - Dibatasi di backend: panjang teks, batas waktu, hasil kosong atau tidak wajar ditolak, segmen yang gagal tidak menghentikan yang lain.
 - **Belum diuji dengan model asli.** Adapter diuji terhadap server tiruan yang mengikuti dokumentasi API masing-masing. Coba satu video pendek lebih dulu.
 - Terjemahan tidak otomatis setelah transkripsi dan dijalankan per video dari panel Terjemahan.
+
+## Rantai dan fallback (v0.6)
+
+Sebagai ganti provider tunggal: `GENVORA_TRANSLATION_PROVIDERS=hymt3,nllb` (utama lebih dulu),
+dengan env per provider seperti `GENVORA_TRANSLATION_HYMT3_URL`, `GENVORA_TRANSLATION_NLLB_URL`,
+`*_MODEL`, `*_API_KEY`, `*_TIMEOUT_SECS`, `*_ALLOW_REMOTE` (lihat `.env.example`). Tunggal dan
+rantai tidak boleh bersamaan; mock hanya boleh tunggal. Tiap mesin tetap harus Anda jalankan
+sendiri. Retry hanya bila tidak tersedia, selain itu fallback; batch dibentuk ulang per provider
+dan provenans per segmen dicatat. Health di-cache ~5 detik, biaya/kuota tidak tersedia, dan
+rantai belum diuji dengan model asli (fake/stub saja).

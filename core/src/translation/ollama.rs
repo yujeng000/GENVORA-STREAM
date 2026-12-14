@@ -4,7 +4,7 @@
 //! Parameter sampling mengikuti Modelfile model tersebut (tidak ditimpa). Hanya loopback kecuali `ALLOW_REMOTE=1`.
 use super::http::{resolve_addr, status_error, Http};
 use super::{lang, llm, BoxFuture, ProviderError, ProviderInfo, ProviderKind, TranslateRequest, TranslationProvider};
-use crate::config::TranslationConfig;
+use crate::config::{TranslationConfig, TranslationProviderConfig};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -23,7 +23,11 @@ fn same_model(a: &str, b: &str) -> bool {
 
 impl Ollama {
     pub fn new(cfg: &TranslationConfig) -> Result<Self, String> {
-        let model = cfg.model.clone().ok_or("GENVORA_TRANSLATION_MODEL wajib diisi untuk provider ollama (nama model di Ollama, lihat `ollama list`)")?;
+        Self::from_provider(&super::single_config(cfg, "ollama"))
+    }
+
+    pub fn from_provider(cfg: &TranslationProviderConfig) -> Result<Self, String> {
+        let model = cfg.model.clone().ok_or_else(|| format!("{}_MODEL wajib diisi untuk provider ollama (nama model di Ollama, lihat `ollama list`)", cfg.env_prefix))?;
         let (addr, loopback) = resolve_addr(cfg, DEFAULT_URL)?;
         Ok(Self {
             info: ProviderInfo {

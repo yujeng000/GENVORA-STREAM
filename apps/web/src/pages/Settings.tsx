@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { Switch } from '../components/Switch';
 import { TrackLanes } from '../components/TrackLanes';
 import { useOptions } from '../hooks/useOptions';
@@ -85,6 +86,14 @@ export function Settings() {
             Kembalikan ke bawaan
           </button>
         </div>
+      </section>
+
+      <section className="block" aria-label="Provider">
+        <h2>Provider terjemahan dan TTS</h2>
+        <p className="muted">
+          Rantai provider, cadangan, dan kuncinya diatur di berkas <code>.env</code> backend, bukan di sini. Kesehatan dan riwayat percobaannya bisa dilihat di{' '}
+          <Link to="/providers">halaman Provider</Link>.
+        </p>
       </section>
     </>
   );

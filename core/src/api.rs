@@ -5,7 +5,7 @@ use crate::{
     jobs::{Job, JobKind},
     media,
     options::{EffectiveOptions, ProcessingOptions, VideoOverrides, AUTO},
-    dubbing, relay, sources, subtitles, transcript, translate, tus, upload,
+    dubbing, providers, relay, sources, subtitles, transcript, translate, tus, upload,
     storage::MediaRecord,
     url_guard, SharedState,
 };
@@ -83,6 +83,8 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/media/:id/dubbing", get(get_dubbing).delete(delete_dubbing))
         .route("/api/media/:id/dubbing/audio", get(dubbing_audio))
         .route("/api/tts", get(tts_status))
+        .route("/api/providers", get(providers_status))
+        .route("/api/providers/history", get(providers_history))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/:id", get(get_job))
         .route("/api/jobs/:id/cancel", post(cancel_job))
@@ -382,8 +384,35 @@ async fn transcript_srt(State(st): State<SharedState>, Path(id): Path<String>) -
 
 // ---------- jobs ----------
 
-async fn list_jobs(State(st): State<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
-    Ok(Json(json!({ "items": st.jobs.list(200).await? })))
+/// Angka query yang dibatasi; bukan angka adalah 400, bukan diam-diam bawaan.
+fn query_clamped(q: &HashMap<String, String>, key: &str, default: i64, min: i64, max: i64) -> Result<u32, ApiError> {
+    match q.get(key) {
+        None => Ok(default as u32),
+        Some(v) => v
+            .trim()
+            .parse::<i64>()
+            .map(|n| n.clamp(min, max) as u32)
+            .map_err(|_| ApiError::BadRequest(format!("{key} harus angka"))),
+    }
+}
+
+/// Daftar job tersaring dan berhalaman. Tanpa query perilakunya halaman lama
+/// (200 pertama), hanya urutannya yang disengaja baru: aktif lebih dulu
+/// (running, lalu queued terlama), baru selesai terbaru — lihat
+/// `JobManager::list_page`. `total` selalu jumlah seluruh yang cocok.
+async fn list_jobs(State(st): State<SharedState>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<Json<serde_json::Value>, ApiError> {
+    let limit = query_clamped(&q, "limit", 200, 1, 500)?;
+    let offset = query_clamped(&q, "offset", 0, 0, 1_000_000)?;
+    let status = match q.get("status").map(|v| v.trim()) {
+        None | Some("") => None,
+        Some(v) => Some(crate::jobs::JobStatus::parse(v).ok_or_else(|| ApiError::BadRequest("status harus queued, running, succeeded, failed, atau cancelled".into()))?),
+    };
+    let kind = match q.get("kind").map(|v| v.trim()) {
+        None | Some("") => None,
+        Some(v) => Some(JobKind::parse(v).ok_or_else(|| ApiError::BadRequest("kind tidak dikenal".into()))?),
+    };
+    let (items, total) = st.jobs.list_page(limit, offset, status, kind).await?;
+    Ok(Json(json!({ "items": items, "total": total, "limit": limit, "offset": offset })))
 }
 
 async fn get_job(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Json<Job>, ApiError> {
@@ -404,12 +433,24 @@ async fn retry_job(State(st): State<SharedState>, Path(id): Path<String>) -> Res
     Ok(Json(st.jobs.retry(job.id).await?))
 }
 
-/// Server-Sent Events: setiap perubahan job dikirim sebagai event `job`.
-/// (SSE dipilih daripada WebSocket: aliran satu arah, reconnect otomatis, lewat HTTP biasa.)
+/// Satu event aliran job. Penerima yang tertinggal (`Lagged`) tidak lagi
+/// dibuang diam-diam: klien menerima `resync` dan harus mengambil ulang
+/// daftar job, karena event yang hilang tidak dapat direkonstruksi.
+fn job_event(r: Result<Job, tokio_stream::wrappers::errors::BroadcastStreamRecvError>) -> Option<(&'static str, serde_json::Value)> {
+    use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+    match r {
+        Ok(job) => serde_json::to_value(job).ok().map(|v| ("job", v)),
+        Err(BroadcastStreamRecvError::Lagged(skipped)) => Some(("resync", json!({ "skipped": skipped }))),
+    }
+}
+
+/// Server-Sent Events: setiap perubahan job dikirim sebagai event `job`, dan
+/// `resync` bila klien tertinggal. (SSE dipilih daripada WebSocket: aliran
+/// satu arah, reconnect otomatis, lewat HTTP biasa.)
 async fn events(State(st): State<SharedState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let stream = BroadcastStream::new(st.jobs.subscribe())
-        .filter_map(|r| r.ok())
-        .filter_map(|job| Event::default().event("job").json_data(&job).ok())
+        .filter_map(job_event)
+        .filter_map(|(name, data)| Event::default().event(name).json_data(&data).ok())
         .map(Ok);
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -451,17 +492,30 @@ async fn delete_video_settings(State(st): State<SharedState>, Path(id): Path<Str
 
 // ---------- terjemahan (v0.4) ----------
 
-async fn translation_status(State(st): State<SharedState>) -> Json<serde_json::Value> {
+/// Status rantai terjemahan: field lama tetap (`provider` = utama,
+/// `available` = ada yang sehat), `providers` adalah rantai utuhnya.
+async fn translation_status_value(st: &SharedState) -> serde_json::Value {
     let Some(engine) = &st.translation else {
-        return Json(json!({ "configured": false, "available": false, "provider": null, "reason": "Provider terjemahan belum dikonfigurasi (GENVORA_TRANSLATION_PROVIDER)." }));
+        return json!({
+            "configured": false, "available": false, "provider": null, "providers": [],
+            "retries": st.config.translation.retries,
+            "reason": "Provider terjemahan belum dikonfigurasi (GENVORA_TRANSLATION_PROVIDER atau GENVORA_TRANSLATION_PROVIDERS)."
+        });
     };
-    let health = engine.health().await;
-    Json(json!({
+    let providers = engine.health_all().await;
+    let available = providers.iter().any(|p| p.available);
+    json!({
         "configured": true,
-        "available": health.is_ok(),
+        "available": available,
         "provider": engine.info(),
-        "reason": health.err().map(|e| e.to_string()),
-    }))
+        "providers": providers,
+        "retries": engine.retries(),
+        "reason": if available { None } else { providers.first().and_then(|p| p.reason.clone()) },
+    })
+}
+
+async fn translation_status(State(st): State<SharedState>) -> Json<serde_json::Value> {
+    Json(translation_status_value(&st).await)
 }
 
 /// Bahasa tujuan efektif untuk video ini, atau `?lang=` bila diberikan (divalidasi).
@@ -493,7 +547,8 @@ async fn translate_media(State(st): State<SharedState>, Path(id): Path<String>) 
     engine.check_languages(&source, &target).map_err(ApiError::Conflict)?;
     let transcript = st.storage.load_transcript(id).await?.ok_or_else(|| ApiError::Conflict("Transkrip belum tersedia".into()))?;
     if let Some(t) = st.storage.load_translation(id, &target).await? {
-        if t.is_valid_for(id, &transcript, &source, &target, &engine.info().id) && t.is_complete() {
+        // Lengkap dan segar tetap konflik walau rantai berubah (kecuali mock/nyata).
+        if t.is_reusable_for(id, &transcript, &source, &target, &engine.refs()) && t.is_complete() {
             return Err(ApiError::Conflict("Terjemahan ke bahasa ini sudah ada. Hapus dulu untuk membuat ulang.".into()));
         }
     }
@@ -589,18 +644,54 @@ async fn subtitle_srt(State(st): State<SharedState>, Path(id): Path<String>, axu
 
 // ---------- dubbing (v0.5) ----------
 
-async fn tts_status(State(st): State<SharedState>) -> Json<serde_json::Value> {
+async fn tts_status_value(st: &SharedState) -> serde_json::Value {
     let Some(engine) = &st.tts else {
-        return Json(json!({ "configured": false, "available": false, "provider": null, "default_voice": null, "reason": "Provider TTS belum dikonfigurasi (GENVORA_TTS_PROVIDER)." }));
+        return json!({
+            "configured": false, "available": false, "provider": null, "providers": [],
+            "default_voice": null, "retries": st.config.tts.retries,
+            "reason": "Provider TTS belum dikonfigurasi (GENVORA_TTS_PROVIDER atau GENVORA_TTS_PROVIDERS)."
+        });
     };
-    let health = engine.health().await;
-    Json(json!({
+    let providers = engine.health_all().await;
+    let available = providers.iter().any(|p| p.available);
+    json!({
         "configured": true,
-        "available": health.is_ok(),
+        "available": available,
         "provider": engine.info(),
+        "providers": providers,
         "default_voice": engine.default_voice(),
-        "reason": health.err().map(|e| e.to_string()),
-    }))
+        "retries": engine.retries(),
+        "reason": if available { None } else { providers.first().and_then(|p| p.reason.clone()) },
+    })
+}
+
+async fn tts_status(State(st): State<SharedState>) -> Json<serde_json::Value> {
+    Json(tts_status_value(&st).await)
+}
+
+// ---------- pemantauan provider (v0.6, terautentikasi seperti /api lain) ----------
+
+/// Kedua rantai, hitungan job, konkurensi, dan versi. Tanpa URL, key, atau
+/// biaya/kuota karangan; `/api/health` publik tetap tanpa detail provider.
+async fn providers_status(State(st): State<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let (translation, tts) = tokio::join!(translation_status_value(&st), tts_status_value(&st));
+    Ok(Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "job_concurrency": st.config.job_concurrency,
+        "provider_retry_backoff_ms": st.config.provider_retry_backoff_ms,
+        "jobs": st.jobs.counts().await?,
+        "translation": translation,
+        "tts": tts,
+    })))
+}
+
+async fn providers_history(State(st): State<SharedState>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<Json<serde_json::Value>, ApiError> {
+    let limit = query_clamped(&q, "limit", 50, 1, 200)?;
+    let capability = match q.get("capability").map(|v| v.trim()) {
+        None | Some("") => None,
+        Some(v) => Some(providers::Capability::parse(v).ok_or_else(|| ApiError::BadRequest("capability harus translation atau tts".into()))?),
+    };
+    Ok(Json(json!({ "items": providers::history(&st.db, limit, capability).await?, "limit": limit })))
 }
 
 async fn dub_media(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<(StatusCode, Json<Job>), ApiError> {
@@ -622,6 +713,9 @@ async fn dub_media(State(st): State<SharedState>, Path(id): Path<String>, axum::
         _ => engine.default_voice().map(str::to_string),
     };
     engine.check_voice(voice.as_deref()).map_err(ApiError::BadRequest)?;
+    if engine.eligible(&target, voice.as_deref()).is_empty() {
+        return Err(ApiError::Conflict(format!("Tidak ada satu provider TTS yang mendukung bahasa {target} dan suara yang dipilih sekaligus.")));
+    }
     let transcript = st.storage.load_transcript(id).await?.ok_or_else(|| ApiError::Conflict("Transkrip belum tersedia. Buat transkrip dan terjemahan terlebih dahulu.".into()))?;
     let translation = st.storage.load_translation(id, &target).await?.ok_or_else(|| ApiError::Conflict("Terjemahan belum tersedia. Buat terjemahan terlebih dahulu.".into()))?;
     if !translation.matches_transcript(id, &transcript, &target) {
@@ -635,7 +729,7 @@ async fn dub_media(State(st): State<SharedState>, Path(id): Path<String>, axum::
         // Selesai untuk sidik jari yang sama dan treknya masih ada (atau memang tidak ada segmen yang muat).
         let track_ok = d.count(dubbing::DubbedSegmentStatus::Ok) == 0
             || st.storage.dubbing_track_path(id, &target).map(|p| p.is_file()).unwrap_or(false);
-        if d.is_valid_for(&translation, duration, &engine.info().id, voice.as_deref()) && d.is_finished() && track_ok {
+        if d.is_reusable_for(&translation, duration, &engine.refs(), voice.as_deref()) && d.is_finished() && track_ok {
             return Err(ApiError::Conflict("Dubbing ke bahasa ini sudah ada. Hapus dulu untuk membuat ulang.".into()));
         }
     }
@@ -655,9 +749,9 @@ async fn fresh_dubbing(st: &SharedState, rec: &MediaRecord, lang: &str) -> Resul
     let Some(transcript) = st.storage.load_transcript(rec.id).await? else { return Ok(None) };
     let Some(t) = fresh_translation(st, rec.id, lang).await? else { return Ok(None) };
     let Some(duration) = dubbing::media_duration(rec, &transcript) else { return Ok(None) };
-    // Provider/suara dari manifest sendiri: yang ditegakkan adalah sidik jari + konsistensi
-    // segmen terhadap terjemahan segar, bukan konfigurasi saat ini (sama seperti jalur baca terjemahan).
-    Ok(d.is_valid_for(&t, duration, d.provider.as_str(), d.voice.as_deref()).then_some(d))
+    // Yang ditegakkan adalah sidik jari + konsistensi segmen terhadap terjemahan
+    // segar, bukan konfigurasi saat ini (sama seperti jalur baca terjemahan).
+    Ok(d.matches_translation(&t, duration).then_some(d))
 }
 
 async fn get_dubbing(State(st): State<SharedState>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Result<Json<dubbing::Dubbing>, ApiError> {
@@ -696,4 +790,26 @@ async fn dubbing_audio(State(st): State<SharedState>, Path(id): Path<String>, ax
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lagged_sse_receivers_get_a_resync_event_not_silence() {
+        use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+        let (name, data) = job_event(Err(BroadcastStreamRecvError::Lagged(17))).unwrap();
+        assert_eq!((name, data["skipped"].as_u64()), ("resync", Some(17)));
+    }
+
+    #[test]
+    fn query_numbers_are_clamped_and_non_numbers_rejected() {
+        let q = |v: &str| HashMap::from([("limit".to_string(), v.to_string())]);
+        assert_eq!(query_clamped(&HashMap::new(), "limit", 200, 1, 500).unwrap(), 200);
+        assert_eq!(query_clamped(&q("0"), "limit", 200, 1, 500).unwrap(), 1);
+        assert_eq!(query_clamped(&q("99999"), "limit", 200, 1, 500).unwrap(), 500);
+        assert_eq!(query_clamped(&q("-5"), "limit", 200, 1, 500).unwrap(), 1);
+        assert!(query_clamped(&q("banyak"), "limit", 200, 1, 500).is_err());
+    }
 }

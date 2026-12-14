@@ -1,19 +1,16 @@
 import { NavLink, Route, Routes } from 'react-router-dom';
 import { useAuth } from './hooks/useAuth';
 import { useJobs } from './hooks/useJobs';
-import { ComingSoon } from './pages/ComingSoon';
+import { NotFound } from './pages/NotFound';
 import { Dashboard } from './pages/Dashboard';
 import { Library } from './pages/Library';
+import { Providers } from './pages/Providers';
 import { Queue } from './pages/Queue';
 import { Settings } from './pages/Settings';
 import { Subtitles } from './pages/Subtitles';
 import { Streaming } from './pages/Streaming';
 import { Upload } from './pages/Upload';
 import { Watch } from './pages/Watch';
-
-const LATER = [
-  { to: '/soon/providers', label: 'Provider', v: 'v0.6' },
-];
 
 export function App() {
   const { authRequired, logout } = useAuth();
@@ -34,22 +31,16 @@ export function App() {
             Antrean
             {active > 0 && <small className="badge" aria-label={`${active} pekerjaan aktif`}>{active}</small>}
           </NavLink>
+          <NavLink to="/providers">Provider</NavLink>
           <NavLink to="/settings">Pengaturan</NavLink>
         </nav>
-        <nav aria-label="Fitur berikutnya" className="rail-later">
-          <p>Menyusul</p>
-          {LATER.map((n) => (
-            <NavLink key={n.to} to={n.to}>
-              {n.label}
-              <small>{n.v}</small>
-            </NavLink>
-          ))}
-          {authRequired && (
+        {authRequired && (
+          <nav aria-label="Sesi" className="rail-later">
             <button className="rail-logout" onClick={() => void logout()}>
               Keluar
             </button>
-          )}
-        </nav>
+          </nav>
+        )}
       </aside>
       <main className="main">
         <Routes>
@@ -61,8 +52,8 @@ export function App() {
           <Route path="/queue" element={<Queue />} />
           <Route path="/watch/:id" element={<Watch />} />
           <Route path="/settings" element={<Settings />} />
-          <Route path="/soon/:name" element={<ComingSoon />} />
-          <Route path="*" element={<ComingSoon notFound />} />
+          <Route path="/providers" element={<Providers />} />
+          <Route path="*" element={<NotFound />} />
         </Routes>
       </main>
     </div>
