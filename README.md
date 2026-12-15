@@ -5,7 +5,7 @@
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
 **Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Inventaris audit komponen pihak ketiga ada di [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — bukan SBOM lengkap dan bukan klaim aman-komersial; pemeriksaan sebelum rilis tetap perlu.
-**Versi saat ini:** **v0.10.0**, tahap GenVora-Cloud & TeraBox di atas v0.9 `7067887`: modul cloud mandiri Python stdlib (protokol provider cloud v1 pertama, worker loopback yang dijalankan operator, mati secara default), adapter TeraBox Open Platform resmi, job `import_cloud` ke Pustaka, update/rollback modul lokal, dan panel UI minimal — tanpa migrasi database, dependensi baru, suara natural, atau rilis publik. Batas penting: **login, metadata, streaming, dan unduhan TeraBox nyata belum terverifikasi** karena kredensial aplikasi resmi tergerbang pengajuan dan proyek ini belum memilikinya; tanpa kredensial sah operator modul nonaktif dan test hanya mock/fixture lokal. `mock` TTS tetap nada sinus tiruan. Lihat [Status v0.10](#status-v010), `V0.10-RELEASE-NOTES.md`, `modules/genvora-cloud/README.md`.
+**Versi saat ini:** **v0.10.0**, tahap GenVora-Cloud & TeraBox di atas v0.9 `7067887`: modul cloud mandiri Python stdlib (protokol provider cloud v1 pertama, worker loopback yang dijalankan operator, mati secara default), modul GenVora-Cloud v1.0.0 dengan unduhan terbantu resmi (pengguna login dan mengunduh sendiri di browser, modul menjemput video lokal baru), adapter TeraBox Open Platform resmi, job `import_cloud` ke Pustaka, update/rollback modul lokal, dan panel UI — tanpa migrasi database, dependensi baru, suara natural, atau rilis publik. Batas penting: **login, metadata, streaming, dan unduhan TeraBox nyata belum terverifikasi** karena kredensial aplikasi resmi tergerbang pengajuan dan proyek ini belum memilikinya; adapter Open Platform nonaktif tanpa kredensial sah operator, sedangkan alur terbantu tidak butuh kredensial aplikasi tetapi baru teruji fixture lokal, belum akun/tautan TeraBox nyata. `mock` TTS tetap nada sinus tiruan. Lihat [Status v0.10](#status-v010), `V0.10-RELEASE-NOTES.md`, `modules/genvora-cloud/README.md`.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -106,7 +106,7 @@ Yang berjalan di v0.2:
   - Pengguna **wajib mencentang pernyataan berhak mengunduh** (API menolak tanpa `confirm_rights`). Ini pernyataan, bukan penegakan: tanggung jawab hukum tetap pada Anda, dan banyak situs (termasuk YouTube) melarang pengunduhan di ketentuan layanannya.
   - Ditolak sebelum mengunduh: siaran langsung, video lebih panjang dari batas, URL yang mengarah ke jaringan privat. Hasil unduhan divalidasi isinya (FFprobe) seperti upload. Tidak ada dukungan cookie/login, jadi video privat, berumur-terbatas, atau yang meminta verifikasi "bukan robot" akan gagal dengan pesan dari yt-dlp.
   - Situs besar sering mengubah pertahanannya sehingga yt-dlp perlu diperbarui (`pip install -U yt-dlp`). Kegagalan unduhan dari situs tertentu adalah hal yang wajar dan bukan bug aplikasi.
-- **TeraBox (v0.10, dengan catatan besar)**: API/OAuth resmi Open Platform ada, dan modul mandiri `modules/genvora-cloud/` mengimplementasikan adapter resminya (device code, tautan berkode ekstraksi, unduhan sementara ke Pustaka). Kredensial aplikasinya tergerbang pengajuan dan proyek ini belum memilikinya, jadi modul mati secara default, nonaktif tanpa kredensial sah operator, dan **belum terverifikasi terhadap layanan nyata**. Tidak ada cookie manual, password akun, endpoint tidak resmi, atau pihak ketiga. Lihat `modules/genvora-cloud/README.md`.
+- **TeraBox (v0.10, dengan catatan besar)**: API/OAuth resmi Open Platform ada, dan modul mandiri `modules/genvora-cloud/` mengimplementasikan adapter resminya (device code, tautan berkode ekstraksi, unduhan sementara ke Pustaka). Modul GenVora-Cloud v1.0.0 juga punya alur terbantu gratis: tautan resmi dibuka di tab baru, pengguna login dan mengunduh sendiri, lalu video lokal baru yang stabil divalidasi FFprobe dan diimpor ke Pustaka. Modul tetap mati secara default; kredensial Open Platform tergerbang pengajuan, adapter itu nonaktif tanpa kredensial sah, dan **keduanya belum terverifikasi terhadap akun/tautan TeraBox nyata**. Tidak ada cookie manual, password akun, endpoint tidak resmi, atau pihak ketiga. Lihat `modules/genvora-cloud/README.md`.
 - **Relay HLS/MP4 (opt-in)**: dengan `GENVORA_RELAY_ENABLED=1`, backend mengambil playlist dan segmen dari sumber lalu meneruskannya ke browser tanpa menyimpan ke disk. Ini mengatasi sumber yang memblokir CORS atau mewajibkan `Referer` (opsional diisi di halaman Streaming; yt-dlp juga mengisinya otomatis). Tidak mengatasi tautan kedaluwarsa, DRM, login, atau blokir berdasarkan IP. Playlist ditulis ulang dan setiap URL ditandatangani HMAC, sehingga relay bukan proxy terbuka.
 
 ### B. Local Video Upload
@@ -364,6 +364,9 @@ Lihat Status v0.9 dan `V0.9-RELEASE-NOTES.md`.
 ### v0.10.0: GenVora-Cloud & TeraBox ✅ (modul; layanan nyata belum terverifikasi)
 Modul mandiri, protokol cloud v1, adapter Open Platform resmi yang nonaktif tanpa
 kredensial sah, impor ke Pustaka, update/rollback lokal. Lihat `V0.10-RELEASE-NOTES.md`.
+Modulnya kemudian naik sendiri ke **GenVora-Cloud v1.0.0** (sistem tetap v0.10.0):
+unduhan terbantu resmi dari folder Downloads operator, tanpa migrasi; lihat
+`docs/CLOUD-V1-CHANGES.md`.
 
 ### v1.0
 Belum diinstruksikan. Kandidat yang tersisa: suara nyata, SBOM, akses resmi TeraBox, dan keputusan rilis publik.
@@ -485,9 +488,11 @@ diimplementasikan (`stream: false`). Rincian: `V0.10-RELEASE-NOTES.md`,
 hanya di `docs/V0.10-TEST-REPORT.md`.
 
 **Batas jujur:** belum ada kredensial Open Platform, jadi login, metadata,
-streaming, dan unduhan TeraBox nyata **belum terverifikasi** dan tidak boleh
-diklaim bekerja; bukti tahap ini mock/fixture lokal, Whisper `--fake`, dan
-E2E lama dengan modul mati. Konfigurasi lama tidak perlu diubah. Downgrade
+streaming, dan unduhan API TeraBox nyata **belum terverifikasi**. GenVora-Cloud
+v1.0.0 menambah unduhan terbantu resmi yang teruji modul/Core/UI/E2E dengan
+fixture lokal dan Whisper `--fake` (termasuk normalisasi sintaktis domain
+berbagi yang dikenali ke situs resmi, tanpa menghubungi alias itu), tetapi
+akun, tautan, dan unduhan TeraBox nyata tetap belum terverifikasi dan tidak boleh diklaim bekerja. Konfigurasi lama tidak perlu diubah. Downgrade
 kode: job `import_cloud` dilewati versi lama (jenis asing tidak diubah),
 tetapi cadangan `storage/` sebelum memasang tetap dianjurkan.
 

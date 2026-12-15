@@ -2,18 +2,19 @@ import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { formatBytes, formatDuration } from '../lib/format';
 import { api } from '../services/api';
 import type { CloudDeviceStart, CloudItem, CloudStatus } from '../types';
+import { AssistedDownload } from './AssistedDownload';
 import { ImportStatus } from './ImportStatus';
 
 /**
- * Panel modul cloud (v0.10), seminimal mungkin.
+ * Panel modul cloud (v0.10 + GenVora-Cloud v1.0.0).
  *
- * Tidak tampil sama sekali bila modul tidak dikonfigurasi di Core. Bila modul
- * berjalan tetapi kredensial resmi belum ada, statusnya dinyatakan apa
- * adanya — tidak ada form kredensial/cookie, data palsu, atau tombol yang
- * seolah bisa login. Alur fungsional (QR device code, resolve, impor ke
- * Pustaka) hanya muncul pada keadaan yang benar-benar memungkinkannya.
- * Streaming langsung tidak ditawarkan: capabilities modul menyatakannya
- * tidak ada pada tahap ini.
+ * Tidak tampil sama sekali bila modul tidak dikonfigurasi di Core. Unduh
+ * terbantu (pengguna login dan mengunduh sendiri di situs resmi) muncul bila
+ * capability-nya ada, apa pun status auth Open Platform. Alur Open Platform
+ * lama (QR device code, resolve, impor) dipertahankan dan hanya muncul pada
+ * keadaan yang benar-benar memungkinkannya; tanpa kredensial statusnya
+ * dinyatakan apa adanya, tanpa form kredensial/cookie atau tombol login palsu.
+ * Streaming langsung tidak ditawarkan.
  */
 export function CloudPanel() {
   const [status, setStatus] = useState<CloudStatus | null>(null);
@@ -90,10 +91,14 @@ export function CloudPanel() {
           Modul cloud tidak tersedia. {status.reason ?? ''}
         </p>
       )}
+      {status.available && status.capabilities?.assisted_download && <AssistedDownload name={name} downloadsDir={status.capabilities.downloads_dir} />}
+      {status.available && status.capabilities && !status.capabilities.assisted_download && status.capabilities.assisted_reason && (
+        <p className="muted">Unduh terbantu tidak tersedia: {status.capabilities.assisted_reason}</p>
+      )}
       {status.available && auth && (auth.state === 'unconfigured' || auth.state === 'unavailable') && (
         <p className="muted">
-          Modul berjalan, tetapi akses resmi belum terkonfigurasi. {auth.reason ?? ''} Login, metadata, dan unduhan nyata belum dapat dipakai sampai
-          kredensial sah dari layanan dikonfigurasi operator di komputer server.
+          Open Platform belum terkonfigurasi. {auth.reason ?? ''} Login QR, metadata, dan unduhan Open Platform belum dapat dipakai sampai kredensial sah
+          dari layanan dikonfigurasi operator di komputer server{status.capabilities?.assisted_download ? '; unduh terbantu di atas tetap bisa dipakai' : ''}.
         </p>
       )}
       {status.available && auth && (auth.state === 'signed_out' || auth.state === 'expired') && !qr && (
@@ -115,6 +120,7 @@ export function CloudPanel() {
       )}
       {status.available && auth?.state === 'signed_in' && (
         <>
+          <h3>Open Platform</h3>
           <p className="muted">
             Terhubung ke {name}. Tempel tautan berbagi resmi beserta kode ekstraksinya; videonya diunduh sementara ke Pustaka, bukan diputar langsung.{' '}
             <button
@@ -132,7 +138,7 @@ export function CloudPanel() {
             </button>
           </p>
           <form onSubmit={resolve}>
-            <label htmlFor="cloud-url">Tautan berbagi {name}</label>
+            <label htmlFor="cloud-url">Tautan berbagi {name} (Open Platform)</label>
             <div className="url-row">
               <input id="cloud-url" type="url" required value={url} onChange={(e) => setUrl(e.target.value)} />
               <input

@@ -812,6 +812,268 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cloud/assisted/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mulai sesi unduh terbantu modul cloud (GenVora-Cloud v1.0.0). Core tidak mem-fetch, me-resolve DNS, atau menyimpan URL ini; modul memvalidasinya ketat sebagai tautan berbagi yang dikenali (host alias yang didukung hanya dinilai sintaktis dan tidak pernah dihubungi atau di-resolve DNS-nya) dan mengembalikan open_url kanonis situs resmi untuk dibuka pengguna sendiri di tab baru. Tanpa kata sandi, cookie, atau token sesi layanan; folder unduhan ditentukan operator di modul, bukan permintaan ini. Satu sesi aktif: sesi aktif lama yang belum diklaim digantikan (dibatalkan modul, message-nya menyatakan itu), bukan ditolak; sesi claimed yang impornya berjalan tidak pernah digantikan dan menjawab 429. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CloudAssistedStartRequest"];
+                };
+            };
+            responses: {
+                /** @description Sesi dibuat; hanya respons ini yang memuat open_url */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CloudAssistedSession"];
+                    };
+                };
+                /** @description Tautan bukan tautan berbagi yang dikenali/didukung */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Sesi claimed sedang diimpor (busy); tunggu sampai selesai */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak dikonfigurasi atau unduh terbantu tidak tersedia */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak berjalan atau menolak */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloud/assisted/sessions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Status sesi unduh terbantu; modul memindai folder unduhan operator hanya saat status sesi aktif diminta. open_url selalu null di sini karena URL tidak disimpan. Tanpa persen unduhan browser, yang memang tidak diketahui server. Sesi expired, cancelled, claimed, atau completed yang masih dikenal dikembalikan sebagai sesi 200 dengan state itu (expired bukan error); sesi hanya ada di memori modul, jadi id yang tidak dikenal, mis. sesudah modul dimulai ulang, adalah 409. */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Status sesi, termasuk state expired/cancelled/claimed/completed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CloudAssistedSession"];
+                    };
+                };
+                /** @description Id sesi tidak valid */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Sesi tidak dikenal modul (mis. modul pernah dimulai ulang) */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak dikonfigurasi */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak berjalan atau menolak */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloud/assisted/sessions/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Batalkan pemantauan sesi unduh terbantu. Berkas di folder unduhan tidak disentuh. Hanya sesi aktif yang menjadi cancelled; sesi expired, cancelled, atau completed dikembalikan apa adanya sebagai sesi 200 (cancel completed tidak mengubah hasil impornya), sedangkan sesi claimed ditolak 409. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Sesi cancelled, atau sesi expired/cancelled/completed apa adanya */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CloudAssistedSession"];
+                    };
+                };
+                /** @description Id sesi tidak valid */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Sesi tidak dikenal modul (mis. modul pernah dimulai ulang) atau claimed sedang diimpor */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak dikonfigurasi */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak berjalan atau menolak */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloud/assisted/sessions/{id}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Impor kandidat terpilih sesi unduh terbantu ke Pustaka sebagai job import_cloud. Pengguna wajib menyatakan berhak mengunduh; parameter job hanya id sesi/kandidat buram, bahasa tujuan, dan pilihan pemrosesan otomatis. Berkas sumber baru dihapus modul sesudah impor terverifikasi dan hanya bila identitasnya masih sama; bila berubah sejak diklaim, berkas itu tetap ada dan sesi completed membawa message yang menyatakan itu; mesin transkripsi atau provider terjemahan yang mati tidak menggagalkan impor. Keadaan sesi/kandidat diperiksa modul saat job berjalan, jadi sesi yang belum siap atau kedaluwarsa tampil sebagai job gagal. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CloudAssistedImportRequest"];
+                };
+            };
+            responses: {
+                /** @description Job impor dibuat */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Job"];
+                    };
+                };
+                /** @description Id sesi/kandidat atau bahasa tujuan tidak valid */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak dikonfigurasi */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/uploads": {
         parameters: {
             query?: never;
@@ -2912,6 +3174,12 @@ export interface components {
             metadata: boolean;
             stream: boolean;
             temp_download: boolean;
+            /** @description Unduh terbantu lewat situs resmi tersedia (folder unduhan operator dan FFprobe modul siap); tidak bergantung status login Open Platform */
+            assisted_download: boolean;
+            /** @description Folder unduhan operator yang sah; tetap terisi walau assisted_download false karena FFprobe modul hilang (alasannya di assisted_reason), dan null hanya bila foldernya sendiri tidak sah atau tidak ada */
+            downloads_dir: string | null;
+            /** @description Alasan unduh terbantu tidak tersedia */
+            assisted_reason: string | null;
         };
         CloudAuthStatus: {
             /** @enum {string} */
@@ -2962,6 +3230,47 @@ export interface components {
             can_stream: boolean;
             can_download: boolean;
             expires_at: number;
+        };
+        CloudAssistedStartRequest: {
+            /** @description Tautan berbagi resmi; divalidasi modul */
+            url: string;
+            /** @description Harus true; pernyataan pengguna bahwa ia berhak mengunduh video ini */
+            confirm_rights: boolean;
+        };
+        CloudAssistedImportRequest: {
+            /** @description Id buram kandidat dari status sesi */
+            candidate_id: string;
+            /** @description Harus true; pernyataan pengguna bahwa ia berhak mengunduh video ini */
+            confirm_rights: boolean;
+            /** @description Bahasa tujuan video ini */
+            target_language: string;
+            /** @description Opsional, default false (Core menganggapnya false bila tidak dikirim). Sesudah impor sukses, transkrip lalu terjemahan otomatis hanya bila mesin dan provider sehat; terjemahan dilewati bila saklar terjemahan efektif mati, dan yang mati tidak menggagalkan impor */
+            auto_process?: boolean;
+        };
+        /** @description Berkas video baru yang stabil dan lolos FFprobe modul di folder unduhan operator. */
+        CloudAssistedCandidate: {
+            candidate_id: string;
+            /** @description Nama berkas saja */
+            name: string;
+            size_bytes: number;
+            duration_secs: number | null;
+            width: number;
+            height: number;
+        };
+        CloudAssistedSession: {
+            session_id: string;
+            /** @enum {string} */
+            state: "waiting" | "downloading" | "ready" | "choice_required" | "expired" | "cancelled" | "claimed" | "completed";
+            /** @description Tautan resmi kanonis, hanya pada respons pembuatan sesi; null sesudahnya karena URL tidak disimpan */
+            open_url: string | null;
+            /** @description Folder unduhan operator yang dipantau sesi ini */
+            downloads_dir: string;
+            /** @description Unix detik */
+            expires_at: number;
+            /** @description Jumlah berkas unduhan sebagian baru yang terlihat; bukan persen */
+            in_progress: number;
+            candidates: components["schemas"]["CloudAssistedCandidate"][];
+            message: string | null;
         };
         VideoStream: {
             codec: string;

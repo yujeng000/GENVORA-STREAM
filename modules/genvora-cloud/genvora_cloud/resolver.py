@@ -2,11 +2,21 @@
 
 Satu-satunya bentuk tautan yang eksplisit terdokumentasi resmi adalah
 ``https://www.terabox.com/s/1xxx`` dan ``https://www.terabox.com/s/1-xxx``
-(dokumentasi Open Platform, diakses 15 Desember 2026). Batas charset,
-panjang, query, fragmen, port, dan garis miring akhir di validator ini
-adalah keputusan defensif produk, **bukan spesifikasi resmi**. Domain
-mirror dan bentuk ``/sharing/link?surl=...`` tidak diterima karena tidak
-terbukti resmi. URL pengguna tidak pernah di-fetch.
+(dokumentasi Open Platform, diakses 15 Desember 2026), dan jalur Open
+Platform (``parse_share_link``) tetap hanya menerima host persis itu.
+Batas charset, panjang, query, fragmen, port, dan garis miring akhir di
+validator ini adalah keputusan defensif produk, **bukan spesifikasi
+resmi**. Bentuk ``/sharing/link?surl=...`` tidak diterima di jalur mana pun.
+
+Unduhan terbantu (``parse_assisted_share_link``) satu-satunya kelonggaran:
+hostname berbagi persis pada ``ASSISTED_SHARE_HOSTS`` diterima secara
+sintaktis saja. Selain ``www.terabox.com`` tidak ada host di daftar itu yang
+terbukti atau diklaim resmi (batas buktinya di README modul). Modul tidak
+pernah me-resolve DNS, menghubungi, atau membuka host berbagi itu; hanya
+kode ``/s/1...`` yang lolos validasi diambil, lalu pemanggil membangun ulang
+URL kanonis di ``www.terabox.com``. Kode yang tidak dikenal karena itu gagal
+di situs resmi, dan kesetaraan kode nyata lintas domain belum terverifikasi.
+URL pengguna tidak pernah di-fetch di jalur mana pun.
 
 Item hasil resolve hanya hidup di memori modul dengan TTL: URL utuh, kode
 ekstraksi, dan sesi tautan (BOXCLND) tidak ditulis ke disk, DB Core, atau
@@ -29,26 +39,73 @@ _PATH_RE = re.compile(r"^/s/(1-?[A-Za-z0-9][A-Za-z0-9_-]{0,120})$")
 _EXTRACTION_RE = re.compile(r"^[0-9a-z]{4}$")  # dokumen: 4 karakter angka + huruf kecil
 
 
-def parse_share_link(url):
-    """Kembalikan bagian sesudah ``/s/`` (angka 1 ikut), atau tolak."""
+# Hostname persis, tanpa wildcard/akhiran/subdomain lain. Apex + www untuk
+# tiap domain berbagi yang lolos audit teknis 15 Desember 2026 (README modul);
+# hanya www.terabox.com yang resmi terdokumentasi.
+ASSISTED_SHARE_HOSTS = frozenset({
+    "terabox.com", "www.terabox.com",
+    "terasharelink.com", "www.terasharelink.com",
+    "1024terabox.com", "www.1024terabox.com",
+    "1024tera.com", "www.1024tera.com",
+    "teraboxapp.com", "www.teraboxapp.com",
+    "terabox.app", "www.terabox.app",
+    "teraboxshare.com", "www.teraboxshare.com",
+    "terafileshare.com", "www.terafileshare.com",
+    "terasharefile.com", "www.terasharefile.com",
+    "freeterabox.com", "www.freeterabox.com",
+    "teraboxlink.com", "www.teraboxlink.com",
+})
+_OFFICIAL_MESSAGE = "Hanya tautan berbagi resmi https://www.terabox.com/s/1... yang didukung."
+_ASSISTED_MESSAGE = (
+    "Hanya tautan berbagi https /s/1... dari domain berbagi yang dikenali "
+    "yang didukung; tautan itu akan dibuka di situs resmi.")
+
+
+def _parse_share_link(url, allowed_hosts, error_message):
     if not isinstance(url, str) or len(url) > 512:
         raise CloudError("invalid_link", "Tautan tidak valid.")
-    parts = urllib.parse.urlsplit(url.strip())
+    text = url.strip()
+    # Pembatas diperiksa pada teksnya, bukan hasil parse: "?" dan "#" kosong
+    # menghasilkan query/fragment kosong. Spasi/kontrol di dalam tautan juga
+    # ditolak, karena urlsplit membuang tab dan baris baru diam-diam.
+    if "?" in text or "#" in text or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in text):
+        raise CloudError("invalid_link", error_message)
+    parts = urllib.parse.urlsplit(text)
     try:
         port = parts.port  # ValueError untuk port tidak valid/di luar rentang
     except ValueError:
         raise CloudError("invalid_link", "Tautan tidak valid.")
-    if (parts.scheme != "https" or (parts.hostname or "") != "www.terabox.com"
-            or parts.username or parts.password or port or parts.query or parts.fragment):
-        raise CloudError(
-            "invalid_link",
-            "Hanya tautan berbagi resmi https://www.terabox.com/s/1... yang didukung.")
+    # "is not None", bukan truthiness: username kosong ("https://@host/..."),
+    # kata sandi kosong, dan port 0 semuanya harus ditolak. Netloc utuh juga
+    # wajib persis hostname yang diizinkan, jadi port kosong ("host:"),
+    # trailing dot, dan bentuk netloc lain tidak lolos.
+    if (parts.scheme != "https" or parts.netloc.lower() not in allowed_hosts
+            or (parts.hostname or "") not in allowed_hosts
+            or parts.username is not None or parts.password is not None
+            or port is not None or parts.query or parts.fragment):
+        raise CloudError("invalid_link", error_message)
     match = _PATH_RE.match(parts.path)
     if not match:
-        raise CloudError(
-            "invalid_link",
-            "Hanya tautan berbagi resmi https://www.terabox.com/s/1... yang didukung.")
+        raise CloudError("invalid_link", error_message)
     return match.group(1)
+
+
+def parse_share_link(url):
+    """Open Platform: hanya host resmi terdokumentasi, ``www.terabox.com``.
+
+    Kembalikan bagian sesudah ``/s/`` (angka 1 ikut), atau tolak.
+    """
+    return _parse_share_link(url, frozenset({"www.terabox.com"}), _OFFICIAL_MESSAGE)
+
+
+def parse_assisted_share_link(url):
+    """Unduhan terbantu: hostname berbagi persis pada allowlist, sintaktis saja.
+
+    Host masukan tidak pernah dihubungi; yang dikembalikan hanya kode
+    sesudah ``/s/`` (angka 1 ikut) untuk dikanonisasi pemanggil ke situs
+    resmi. Pesan galat tidak menggemakan masukan.
+    """
+    return _parse_share_link(url, ASSISTED_SHARE_HOSTS, _ASSISTED_MESSAGE)
 
 
 def validate_extraction_code(value):

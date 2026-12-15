@@ -22,6 +22,23 @@ eksternal, model AI nyata, suara natural, Firefox/Safari, atau ponsel nyata.
   langkah, halaman tidak ditemukan, semua halaman utama, viewport 390px.
 - 9 dan 25: login, sesi bertahan, transkripsi terautentikasi, sesi lama
   dicabut sesudah kata sandi berubah, login baru, logout.
+- 26–28 (GenVora-Cloud v1.0.0): modul cloud sungguhan dari repo ini
+  (`modules/genvora-cloud/server.py`, data di
+  `<storage>/modules/genvora-cloud/data`) dengan folder unduhan fixture lokal
+  lewat `GENVORA_CLOUD_DOWNLOADS_DIR` dan masa stabil test 1 detik. Satu sesi
+  dimulai dari tautan fixture domain berbagi buatan sendiri dan href-nya
+  tetap wajib kanonis di situs resmi. Anchor
+  situs resmi hanya diperiksa atributnya (`target=_blank`,
+  `rel=noopener noreferrer`), tidak diklik, dan tanpa akun. Route guard
+  Playwright-nya terbatas: ia hanya memutus dan mencatat permintaan
+  `http`/`https` browser yang bukan ke `127.0.0.1:<port>`, jadi yang
+  dibuktikannya hanya tidak ada permintaan http/https browser seperti itu
+  selama fase ini — ia tidak mengawasi skema lain (mis. WebSocket) atau
+  jaringan proses server/modul. Satu `.crdownload` yang menjadi `.mp4`
+  otomatis masuk Pustaka, hilang dari folder unduhan, lalu transkripsi fake +
+  terjemahan mock otomatis; berkas lama tidak disentuh. Beberapa berkas baru
+  menunggu pilihan radio, dan pemantauan bisa dibatalkan. Ini membuktikan
+  alur lokalnya, bukan perilaku situs/akun TeraBox nyata.
 - Setiap fase diperiksa bersih: tanpa `pageerror`, pelanggaran CSP, atau error
   console/jaringan tak terduga. Galat yang sengaja dipicu (mis. unggahan yang
   diputus, kata sandi salah) diizinkan sempit per fase di dalam skrip.
@@ -58,7 +75,8 @@ PATH="$HOME/.venvs/genvora-e2e/bin:$PATH" E2E=1 ./scripts/test.sh
 
 Tambahkan `GENVORA_E2E_CHROMIUM=...` pada perintah itu bila memakai browser
 terpasang. Port dapat diganti lewat `GENVORA_E2E_PORT`,
-`GENVORA_E2E_FILE_PORT`, dan `GENVORA_E2E_ENGINE_PORT` bila 18080/18081/18090
+`GENVORA_E2E_FILE_PORT`, `GENVORA_E2E_ENGINE_PORT`, dan
+`GENVORA_E2E_CLOUD_PORT` bila 18080/18081/18090/18091
 sedang dipakai.
 
 Catatan codec: bahan uji MP4/HLS adalah H.264/AAC dengan sengaja. Bila browser

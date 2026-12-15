@@ -10,6 +10,12 @@ Fase E (v0.8): HLS tanpa CORS lewat relay, MP4 lintas-origin langsung lalu relay
 tanpa relay; video harus benar-benar maju dan tidak boleh ada pelanggaran CSP.
 Fase F (v0.8): job gagal lalu retry, pembatalan job berjalan, hapus media, 404, semua halaman utama,
 viewport sempit. Fase B ditambah pencabutan sesi setelah kata sandi berubah.
+Fase G (GenVora-Cloud v1.0.0): modul cloud sungguhan dari repo ini dengan folder unduhan
+fixture lokal; anchor situs resmi TIDAK diklik, tanpa akun, dan route guard memutus +
+mencatat permintaan http/https browser yang bukan ke 127.0.0.1:<port> (hanya itu yang
+dibuktikannya; skema lain dan jaringan proses server/modul tidak diawasinya). Satu berkas .crdownload yang menjadi .mp4
+otomatis masuk Pustaka dan hilang dari folder unduhan, lalu transkripsi fake + terjemahan mock
+otomatis; beberapa berkas menunggu pilihan; pemantauan bisa dibatalkan.
 Setiap fase juga diperiksa bersih: tanpa pageerror, pelanggaran CSP, atau error console/jaringan
 tak terduga (galat yang sengaja dipicu diizinkan sempit per fase). Bila gagal, screenshot,
 diagnostik, dan log disimpan ke tests/end-to-end/artifacts/ (atau GENVORA_E2E_ARTIFACTS).
@@ -21,18 +27,19 @@ Prasyarat: pip install -r tests/end-to-end/requirements.txt && playwright instal
 (`npm install` di apps/web) dan toolchain Rust. Backend dibangun oleh skrip ini, dan apps/web/dist
 dibangun ulang otomatis bila tidak ada atau lebih lama dari sumber web.
 Variabel GENVORA_* warisan dari terminal sengaja dibuang agar konfigurasi pribadi tidak mengubah test.
-Opsional: GENVORA_E2E_PORT / GENVORA_E2E_FILE_PORT / GENVORA_E2E_ENGINE_PORT (port lain),
+Opsional: GENVORA_E2E_PORT / GENVORA_E2E_FILE_PORT / GENVORA_E2E_ENGINE_PORT / GENVORA_E2E_CLOUD_PORT (port lain),
 GENVORA_E2E_CHROMIUM (path biner Chromium yang sudah ada, sebagai pengganti unduhan Playwright).
 Log backend/mesin/server file disimpan sementara dan ekornya dicetak bila test gagal.
 Jalankan: python3 tests/end-to-end/smoke.py
 """
-import functools, http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import functools, http.server, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PORT = int(os.environ.get("GENVORA_E2E_PORT", "18080"))
 FILE_PORT = int(os.environ.get("GENVORA_E2E_FILE_PORT", "18081"))
 ENGINE_PORT = int(os.environ.get("GENVORA_E2E_ENGINE_PORT", "18090"))
+CLOUD_PORT = int(os.environ.get("GENVORA_E2E_CLOUD_PORT", "18091"))
 CHROMIUM = os.environ.get("GENVORA_E2E_CHROMIUM") or None
 ARTIFACTS = pathlib.Path(os.environ.get("GENVORA_E2E_ARTIFACTS", ROOT / "tests/end-to-end/artifacts"))
 # Konfigurasi GENVORA_* pribadi (provider, kata sandi, storage, ...) tidak boleh bocor ke test;
@@ -88,6 +95,16 @@ def start_server(name, **extra):
            "GENVORA_WEB_DIR": str(ROOT / "apps/web/dist"), "GENVORA_ENGINE_URL": f"http://127.0.0.1:{ENGINE_PORT}", **extra}
     p = spawn([str(ROOT / "target/debug/genvora-core")], f"backend-{name}", env=env)
     return wait_ready(p, BASE + "/api/health", 80, "backend")
+
+def start_cloud(name, downloads):
+    """Modul GenVora-Cloud sungguhan, langsung dari repo (bukan tiruan): data di
+    <storage>/modules/genvora-cloud/data, folder unduhan fixture dari operator,
+    masa stabil dipendekkan khusus test. Tanpa kredensial layanan apa pun."""
+    env = {**BASE_ENV, "GENVORA_CLOUD_DOWNLOADS_DIR": str(downloads), "GENVORA_CLOUD_ASSISTED_STABLE_SECS": "1"}
+    p = spawn([sys.executable, str(ROOT / "modules/genvora-cloud/server.py"),
+               "--data-root", str(tmp / name / "modules/genvora-cloud/data"), "--port", str(CLOUD_PORT)],
+              f"cloud-{name}", env=env)
+    return wait_ready(p, f"http://127.0.0.1:{CLOUD_PORT}/health", 40, "modul cloud")
 
 def terminate(p):
     if p.poll() is None:
@@ -669,6 +686,95 @@ cp '{mp4}' "$out"
         check_clean(rec, allow=("401|/api/", "ERR_INCOMPLETE_CHUNKED_ENCODING|/api/events"))  # kata sandi salah, sesi dicabut, SSE terputus saat backend dihentikan
         b.close()
     stop(srv); stop(eng)
+
+    # ===== FASE G: unduh terbantu GenVora-Cloud v1.0.0 (modul sungguhan, fixture lokal) =====
+    # Situs resmi tidak pernah disentuh: anchor-nya hanya diperiksa atributnya, tidak
+    # diklik, dan route guard di bawah memutus + mencatat permintaan http/https browser
+    # yang bukan ke 127.0.0.1:<port> saja (bukan skema lain, bukan jaringan proses
+    # server/modul). Yang meniru unduhan browser adalah berkas lokal di folder fixture.
+    unduhan = tmp / "g-downloads"; unduhan.mkdir()
+    shutil.copy(mp4, unduhan / "lama.mp4")   # sudah ada sebelum sesi: wajib diabaikan dan tidak disentuh
+    eng = start_engine("g")
+    cloud = start_cloud("g", unduhan)
+    srv = start_server("g", GENVORA_CLOUD_URL=f"http://127.0.0.1:{CLOUD_PORT}", GENVORA_TRANSLATION_PROVIDER="mock")
+    with sync_playwright() as p:
+        b = launch(p); ctx = b.new_context(); pg = ctx.new_page()
+        rec = watch(pg, "G")
+        eksternal = []
+        def jaga(route):
+            eksternal.append(route.request.url); route.abort()
+        ctx.route(re.compile(r"^https?://(?!127\.0\.0\.1:)"), jaga)
+        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
+        status = pg.request.get(BASE + "/api/cloud").json()
+        assert status["available"] and status["capabilities"]["assisted_download"], status
+        assert status["auth"]["state"] == "unconfigured", status   # assisted tidak bergantung Open Platform
+
+        def mulai_sesi(auto=False, url="https://www.terabox.com/s/1KodeUjiE2E"):
+            pg.goto(BASE + "/stream"); pg.wait_for_selector("#cloud-assisted-url", timeout=15000)
+            pg.fill("#cloud-assisted-url", url)
+            checks = pg.locator(".assisted-box .check input")
+            if auto: checks.nth(0).check()       # transkrip + terjemahan otomatis
+            checks.nth(1).check()                # pernyataan hak, sesudah tautan diisi
+            pg.click("button:has-text('Mulai unduh terbantu')")
+            a = pg.locator("a:has-text('Buka TeraBox resmi di tab baru')")
+            a.wait_for(timeout=15000)
+            assert a.get_attribute("href") == "https://www.terabox.com/s/1KodeUjiE2E", a.get_attribute("href")
+            assert a.get_attribute("target") == "_blank" and "noopener" in a.get_attribute("rel") and "noreferrer" in a.get_attribute("rel")
+            return a   # sengaja TIDAK diklik
+
+        # 26. satu berkas: .crdownload -> .mp4 -> otomatis Pustaka, hilang dari unduhan, auto fake+mock
+        pg.goto(BASE + "/stream"); pg.wait_for_selector("#cloud-assisted-url", timeout=15000)
+        assert pg.locator("#cloud-assisted-language").input_value() == "id", "bahasa tujuan awal mengikuti global"
+        assert "Open Platform belum terkonfigurasi" in pg.locator("section[aria-label^='Modul cloud']").inner_text()
+        # Fixture domain berbagi buatan sendiri: href di mulai_sesi tetap wajib kanonis
+        # www.terabox.com, anchor tidak diklik, dan guard di bawah mencatat nol eksternal.
+        mulai_sesi(auto=True, url="https://terasharelink.com/s/1KodeUjiE2E")
+        pg.wait_for_selector("text=Menunggu berkas video baru", timeout=15000)
+        shutil.copy(panjang, unduhan / "terbantu.mp4.crdownload")
+        pg.wait_for_selector("text=Unduhan browser terlihat", timeout=20000)
+        assert "%" not in pg.locator(".assisted-box").inner_text(), "unduhan browser tidak boleh diberi persen karangan"
+        (unduhan / "terbantu.mp4.crdownload").rename(unduhan / "terbantu.mp4")
+        pg.wait_for_selector(".assisted-box a:has-text('Buka video')", timeout=60000)
+        assert not (unduhan / "terbantu.mp4").exists(), "salinan di folder unduhan harus hilang sesudah impor (tanpa dobel)"
+        assert (unduhan / "lama.mp4").is_file(), "berkas lama tidak boleh disentuh"
+        items = pg.request.get(BASE + "/api/media").json()["items"]
+        rec_media = next((m for m in items if m["display_name"] == "terbantu.mp4"), None)
+        assert rec_media, [m["display_name"] for m in items]
+        vid = rec_media["id"]
+        batas = time.time() + 90
+        while time.time() < batas:
+            m = pg.request.get(BASE + f"/api/media/{vid}").json()
+            if m.get("transcript") and m.get("translations"): break
+            time.sleep(0.5)
+        assert m.get("transcript") and m.get("translations"), f"transkripsi fake + terjemahan mock otomatis tidak selesai: {m.get('transcript')} {m.get('translations')}"
+        pg.goto(BASE + "/library"); pg.wait_for_selector("text=terbantu.mp4")
+        pg.goto(BASE + f"/watch/{vid}"); video_plays(pg); pg.wait_for_selector(".tp-list li", timeout=30000)
+        print("OK 26 unduh terbantu satu berkas: Pustaka, tanpa salinan ganda, transkrip+terjemahan otomatis")
+
+        # 27. beberapa berkas baru sekaligus: pengguna memilih, yang lain tetap di folder unduhan
+        mulai_sesi()
+        tahap = tmp / "g-stage"; tahap.mkdir(exist_ok=True)
+        shutil.copy(mp4, tahap / "pilihan-satu.mp4"); shutil.copy(mp4, tahap / "pilihan-dua.mp4")
+        (tahap / "pilihan-satu.mp4").rename(unduhan / "pilihan-satu.mp4"); (tahap / "pilihan-dua.mp4").rename(unduhan / "pilihan-dua.mp4")
+        pg.wait_for_selector("text=Beberapa video baru", timeout=30000)
+        pg.locator(".assisted-box label:has-text('pilihan-dua.mp4') input[type=radio]").check()
+        pg.click("button:has-text('Impor berkas terpilih')")
+        pg.wait_for_selector(".assisted-box a:has-text('Buka video')", timeout=60000)
+        assert not (unduhan / "pilihan-dua.mp4").exists() and (unduhan / "pilihan-satu.mp4").is_file()
+        names = [m["display_name"] for m in pg.request.get(BASE + "/api/media").json()["items"]]
+        assert "pilihan-dua.mp4" in names and "pilihan-satu.mp4" not in names, names
+        print("OK 27 beberapa berkas: hanya pilihan pengguna yang diimpor")
+
+        # 28. pemantauan dibatalkan; sepanjang fase tidak ada permintaan http/https browser bukan-127.0.0.1
+        mulai_sesi()
+        pg.click("button:has-text('Batalkan pemantauan')")
+        pg.wait_for_selector("text=Pemantauan dibatalkan", timeout=15000)
+        assert (unduhan / "pilihan-satu.mp4").is_file() and (unduhan / "lama.mp4").is_file()
+        assert eksternal == [], f"permintaan http/https browser bukan-127.0.0.1: {eksternal}"
+        print("OK 28 pemantauan dibatalkan, nol permintaan http/https browser bukan-127.0.0.1")
+        check_clean(rec)
+        b.close()
+    stop(srv); stop(cloud); stop(eng)
     print("E2E OK")
 except BaseException:
     save_artifacts()

@@ -48,6 +48,8 @@ export type CloudStatus = S['CloudStatus'];
 export type CloudAuthStatus = S['CloudAuthStatus'];
 export type CloudDeviceStart = S['CloudDeviceStart'];
 export type CloudItem = S['CloudItem'];
+export type CloudAssistedCandidate = S['CloudAssistedCandidate'];
+export type CloudAssistedSession = S['CloudAssistedSession'];
 
 /** Dapat diputar browser: file asli kompatibel, atau salinan hasil konversi sudah siap. */
 export const isPlayable = (m: MediaRecord): boolean => m.browser_playable || m.playback_file !== null;

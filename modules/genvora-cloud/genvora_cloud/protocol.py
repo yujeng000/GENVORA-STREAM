@@ -26,6 +26,11 @@ ERROR_STATUS = {
     "invalid_response": 502,
     "cancelled": 409,
     "busy": 503,
+    # Aditif protokol 1 untuk unduhan terbantu (modul v1.0.0).
+    "assisted_unavailable": 501,
+    "expired": 410,
+    "not_ready": 409,
+    "already_claimed": 409,
 }
 
 # Id item dibuat modul (token_urlsafe) dan id operasi dibuat Core (UUID job).

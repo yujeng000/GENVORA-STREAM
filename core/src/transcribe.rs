@@ -1,10 +1,11 @@
 //! Job transkripsi: ekstrak audio (FFmpeg) -> mesin ASR lokal -> simpan transkrip.
 use crate::{
     engine::EngineError,
-    jobs::Job,
-    options::valid_language,
+    jobs::{Job, JobKind},
+    options::{valid_language, AUTO},
     transcode::{run_ffmpeg, RunError},
     transcript::{build_segments, Transcript},
+    translate,
     SharedState,
 };
 use std::path::Path;
@@ -14,6 +15,52 @@ use tokio_util::sync::CancellationToken;
 pub fn language_param(job: &Job) -> Option<String> {
     let l = job.params.as_ref()?["language"].as_str()?.trim().to_ascii_lowercase();
     (l != "auto" && valid_language(&l)).then_some(l)
+}
+
+/// Bahasa tujuan rantai terjemahan opsional dari parameter job transkripsi
+/// (`auto_translate.target_language`). Generik: pemanggil mana pun boleh
+/// memintanya; tanpa parameter ini perilaku transkripsi lama tidak berubah.
+fn auto_translate_target(job: &Job) -> Option<String> {
+    let l = job.params.as_ref()?["auto_translate"]["target_language"].as_str()?.trim().to_ascii_lowercase();
+    (l != AUTO && valid_language(&l)).then_some(l)
+}
+
+/// Sesudah transkrip tersimpan, jadwalkan terjemahan hanya bila diminta,
+/// saklar terjemahan efektif hidup, pasangan bahasa sah/didukung, dan
+/// minimal satu provider yang layak benar-benar sehat. Kegagalan di sini
+/// tidak menggagalkan transkripsi yang sudah berhasil.
+async fn chain_translation(st: &SharedState, job: &Job, media_id: uuid::Uuid, transcript_language: &str) {
+    let Some(target) = auto_translate_target(job) else { return };
+    let Some(engine) = &st.translation else { return };
+    let Ok(Some(rec)) = st.storage.get_record(media_id).await else { return };
+    let eff = st.effective_for(&rec).await;
+    if !eff.options.translation_enabled {
+        return;
+    }
+    let source = translate::resolve_source(&eff.options.source_language, transcript_language);
+    if source == target || engine.check_languages(&source, &target).is_err() {
+        return;
+    }
+    // Terjemahan lengkap yang masih segar untuk transkrip ini tidak dibuat ulang.
+    if let (Ok(Some(transcript)), Ok(Some(existing))) =
+        (st.storage.load_transcript(media_id).await, st.storage.load_translation(media_id, &target).await)
+    {
+        if existing.is_reusable_for(media_id, &transcript, &source, &target, &engine.refs()) && existing.is_complete() {
+            return;
+        }
+    }
+    let eligible = engine.eligible(&source, &target);
+    let healthy = engine.health_all().await.iter()
+        .any(|p| p.available && eligible.contains(&(p.priority.saturating_sub(1) as usize)));
+    if !healthy {
+        tracing::warn!("terjemahan otomatis dilewati: tidak ada provider layak yang sehat");
+        return;
+    }
+    match st.jobs.enqueue_with(JobKind::Translate, Some(media_id), Some(serde_json::json!({ "source": source, "target": target }))).await {
+        Ok(queued) if queued.params.as_ref().and_then(|p| p["target"].as_str()) == Some(target.as_str()) => {}
+        Ok(_) => tracing::warn!("terjemahan otomatis dilewati: terjemahan bahasa lain sedang aktif"),
+        Err(e) => tracing::warn!("gagal menjadwalkan terjemahan otomatis: {e:?}"),
+    }
 }
 
 pub fn audio_args(input: &Path, output: &Path) -> Vec<String> {
@@ -94,7 +141,7 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
         st.storage.save_transcript(media_id, &transcript).await.map_err(|e| RunError::Failed(e.to_string()))?;
         let info = transcript.info();
         match st.storage.update_record(media_id, |r| r.transcript = Some(info)).await {
-            Ok(Some(_)) => Ok(()),
+            Ok(Some(_)) => Ok(transcript.language.clone()),
             _ => {
                 let _ = st.storage.delete_transcript(media_id).await; // media dihapus saat transkripsi berjalan
                 Err(RunError::Failed("Media tidak ditemukan".into()))
@@ -107,7 +154,13 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
     let _ = tokio::fs::remove_file(&wav).await;
     let _ = tokio::fs::remove_file(&tmp).await;
     let _ = tokio::fs::remove_dir(&dir).await;
-    result
+    match result {
+        Ok(language) => {
+            chain_translation(st, job, media_id, &language).await;
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -128,6 +181,15 @@ mod tests {
         assert_eq!(language_param(&job(Some(json!({"language": null})))), None);
         assert_eq!(language_param(&job(Some(json!({"language": "../x"})))), None);
         assert_eq!(language_param(&job(None)), None);
+    }
+
+    #[test]
+    fn auto_translate_target_rules() {
+        assert_eq!(auto_translate_target(&job(Some(json!({"auto_translate": {"target_language": "PT-BR"}})))), Some("pt-br".into()));
+        assert_eq!(auto_translate_target(&job(Some(json!({"auto_translate": {"target_language": "auto"}})))), None);
+        assert_eq!(auto_translate_target(&job(Some(json!({"auto_translate": {"target_language": "../x"}})))), None);
+        assert_eq!(auto_translate_target(&job(Some(json!({"language": null})))), None);
+        assert_eq!(auto_translate_target(&job(None)), None);
     }
 
     #[test]

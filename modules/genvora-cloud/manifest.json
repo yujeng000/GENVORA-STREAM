@@ -1,1 +1,1 @@
-{"description":"Modul cloud mandiri GenVora-Stream: adapter TeraBox Open Platform resmi, nonaktif tanpa kredensial sah operator.","name":"genvora-cloud","protocol":1,"provider":"terabox","version":"0.1.0"}
+{"description": "Modul cloud mandiri GenVora-Stream: unduhan terbantu resmi TeraBox (pengguna mengunduh sendiri, modul menjemput berkas lokal) dan adapter Open Platform resmi yang nonaktif tanpa kredensial sah operator.", "name": "genvora-cloud", "protocol": 1, "provider": "terabox", "version": "1.0.0"}

@@ -1,7 +1,7 @@
 //! Klien modul cloud generik (protokol provider cloud v1, v0.10.0).
 //!
 //! Core tidak mengenal logika layanan apa pun di sini: tidak ada domain,
-//! format tautan, autentikasi, atau adapter TeraBox. Yang dikenal Core hanya
+//! format tautan, autentikasi, atau adapter layanan. Yang dikenal Core hanya
 //! URL modul loopback, protokol v1 (lihat `modules/genvora-cloud/PROTOCOL.md`),
 //! item/operasi buram, dan metadata standar. Modul dijalankan operator dan
 //! mati secara default; crash-nya adalah status tidak tersedia, bukan
@@ -12,13 +12,15 @@ use crate::{
     config::Secret,
     error::ApiError,
     jobs::{Job, JobKind},
-    media, providers,
+    media,
+    options::{valid_language, AUTO},
+    providers, storage::MediaRecord,
     transcode::RunError,
     translation::http::parse_base_url_var,
-    upload::{finalize_upload, sanitize_display_name},
+    upload::{finalize_upload, finalize_upload_with_auto_transcribe, sanitize_display_name},
     url_guard, SharedState,
 };
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{extract::{Path as UrlPath, State}, http::StatusCode, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{path::{Component, Path, PathBuf}, time::Duration};
@@ -61,6 +63,14 @@ pub struct CloudCapabilities {
     pub metadata: bool,
     pub stream: bool,
     pub temp_download: bool,
+    /// Aditif protokol 1 (modul v1.0.0): modul lama tanpa field ini terbaca
+    /// sebagai tidak mendukung unduhan terbantu.
+    #[serde(default)]
+    pub assisted_download: bool,
+    #[serde(default)]
+    pub downloads_dir: Option<String>,
+    #[serde(default)]
+    pub assisted_reason: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -97,6 +107,33 @@ pub struct CloudItem {
     pub expires_at: u64,
 }
 
+/// Kandidat berkas unduhan terbantu (aditif protokol 1). Id buram milik
+/// modul; Core tidak mengenal asal/layanan berkasnya.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct AssistedCandidate {
+    pub candidate_id: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub duration_secs: Option<f64>,
+    pub width: u64,
+    pub height: u64,
+}
+
+/// Sesi unduhan terbantu persis kontrak protokol 1. `open_url` hanya ada
+/// pada respons pembuatan sesi (tautan kanonis untuk dibuka pengguna
+/// sendiri); Core tidak menyimpannya.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct AssistedSession {
+    pub session_id: String,
+    pub state: String,
+    pub open_url: Option<String>,
+    pub downloads_dir: String,
+    pub expires_at: i64,
+    pub in_progress: u64,
+    pub candidates: Vec<AssistedCandidate>,
+    pub message: Option<String>,
+}
+
 /// Error terstruktur dari modul, sudah dibersihkan dari token/URL.
 #[derive(Debug)]
 pub struct ModuleError {
@@ -112,8 +149,8 @@ impl ModuleError {
         match self.code.as_str() {
             "invalid_link" | "invalid_request" | "extraction_code_invalid" | "too_large" => ApiError::BadRequest(self.message),
             "unsupported" => ApiError::Unsupported(self.message),
-            "auth_unavailable" => ApiError::Disabled(self.message),
-            "auth_required" | "auth_expired" | "not_found_or_expired" | "cancelled" => ApiError::Conflict(self.message),
+            "auth_unavailable" | "assisted_unavailable" => ApiError::Disabled(self.message),
+            "auth_required" | "auth_expired" | "not_found_or_expired" | "cancelled" | "expired" | "not_ready" | "already_claimed" => ApiError::Conflict(self.message),
             "busy" => ApiError::TooManyRequests(self.message),
             _ => ApiError::Upstream(self.message),
         }
@@ -225,6 +262,38 @@ fn valid_item_id(id: &str) -> bool {
     (8..=80).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Id buram sesi/kandidat terbantu: cukup untuk token modul, tidak pernah
+/// cukup untuk menyisipkan path atau query ke URL modul.
+fn valid_opaque_id(id: &str) -> bool {
+    (8..=128).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn rights_error() -> ApiError {
+    ApiError::BadRequest("Konfirmasi diperlukan: Anda harus berhak mengunduh video ini (milik sendiri, berlisensi bebas, atau diizinkan pemiliknya).".into())
+}
+
+/// Hasil modul tidak dipercaya begitu saja, termasuk sesi terbantu: id,
+/// status, dan tautan yang akan dibuka browser harus berbentuk wajar.
+/// Validasi domain/format tautan layanan tetap milik modul, bukan Core.
+fn validate_session(session: &AssistedSession) -> Result<(), ApiError> {
+    let bad = || ApiError::Upstream("Modul cloud mengembalikan sesi unduhan terbantu yang tidak valid.".into());
+    if !valid_opaque_id(&session.session_id)
+        || !matches!(session.state.as_str(), "waiting" | "downloading" | "ready" | "choice_required" | "expired" | "cancelled" | "claimed" | "completed")
+        || session.downloads_dir.is_empty()
+        || session.candidates.len() > 1000
+        || session.candidates.iter().any(|c| !valid_opaque_id(&c.candidate_id) || c.name.chars().any(char::is_control))
+    {
+        return Err(bad());
+    }
+    if let Some(url) = &session.open_url {
+        let host = url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
+        if url.len() > 4096 || host.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
 // ---------- handler API generik (di balik auth aplikasi yang sudah ada) ----------
 
 pub async fn status(State(st): State<SharedState>) -> Json<serde_json::Value> {
@@ -300,7 +369,7 @@ pub struct ImportReq {
 pub async fn import(State(st): State<SharedState>, Json(req): Json<ImportReq>) -> Result<(StatusCode, Json<Job>), ApiError> {
     client(&st)?;
     if !req.confirm_rights {
-        return Err(ApiError::BadRequest("Konfirmasi diperlukan: Anda harus berhak mengunduh video ini (milik sendiri, berlisensi bebas, atau diizinkan pemiliknya).".into()));
+        return Err(rights_error());
     }
     if !valid_item_id(&req.item_id) {
         return Err(ApiError::BadRequest("Item tidak valid. Resolve tautannya lagi.".into()));
@@ -310,11 +379,115 @@ pub async fn import(State(st): State<SharedState>, Json(req): Json<ImportReq>) -
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
+// ---------- unduhan terbantu generik (aditif protokol 1) ----------
+
+#[derive(Deserialize)]
+pub struct AssistedStartReq {
+    url: String,
+    #[serde(default)]
+    confirm_rights: bool,
+}
+
+pub async fn assisted_start(State(st): State<SharedState>, Json(req): Json<AssistedStartReq>) -> Result<Json<AssistedSession>, ApiError> {
+    let c = client(&st)?;
+    if !req.confirm_rights {
+        return Err(rights_error());
+    }
+    if req.url.trim().is_empty() || req.url.len() > 4096 {
+        return Err(ApiError::BadRequest("Tautan tidak valid.".into()));
+    }
+    c.verified_health(&st).await.map_err(ModuleError::into_api)?;
+    // Sengaja TANPA url_guard/DNS/fetch: Core tidak pernah menghubungi
+    // tautan ini. Modul memvalidasinya secara ketat dan mengembalikan
+    // tautan kanonis yang dibuka pengguna sendiri di browsernya; URL utuh
+    // hanya lewat pada permintaan loopback ini, tidak disimpan/dilog Core.
+    let session: AssistedSession = c
+        .call("POST", "/v1/assisted/sessions", Some(json!({
+            "url": req.url,
+            "max_bytes": st.config.max_upload_bytes,
+            "max_duration_secs": st.config.import_max_minutes * 60,
+        })))
+        .await
+        .map_err(ModuleError::into_api)?;
+    validate_session(&session)?;
+    if session.open_url.is_none() {
+        return Err(ApiError::Upstream("Modul cloud tidak mengembalikan tautan untuk dibuka.".into()));
+    }
+    Ok(Json(session))
+}
+
+fn checked_session_id(id: &str) -> Result<&str, ApiError> {
+    valid_opaque_id(id).then_some(id)
+        .ok_or_else(|| ApiError::BadRequest("Sesi unduhan terbantu tidak valid. Mulai lagi dari tautannya.".into()))
+}
+
+pub async fn assisted_get(State(st): State<SharedState>, UrlPath(id): UrlPath<String>) -> Result<Json<AssistedSession>, ApiError> {
+    let c = client(&st)?;
+    let id = checked_session_id(&id)?;
+    c.verified_health(&st).await.map_err(ModuleError::into_api)?;
+    let mut session: AssistedSession = c.call("GET", &format!("/v1/assisted/sessions/{id}"), None).await.map_err(ModuleError::into_api)?;
+    validate_session(&session)?;
+    session.open_url = None; // tautan hanya pada respons pembuatan sesi
+    Ok(Json(session))
+}
+
+pub async fn assisted_cancel(State(st): State<SharedState>, UrlPath(id): UrlPath<String>) -> Result<Json<AssistedSession>, ApiError> {
+    let c = client(&st)?;
+    let id = checked_session_id(&id)?;
+    c.verified_health(&st).await.map_err(ModuleError::into_api)?;
+    let mut session: AssistedSession = c
+        .call("POST", &format!("/v1/assisted/sessions/{id}/cancel"), Some(json!({})))
+        .await
+        .map_err(ModuleError::into_api)?;
+    validate_session(&session)?;
+    session.open_url = None;
+    Ok(Json(session))
+}
+
+#[derive(Deserialize)]
+pub struct AssistedImportReq {
+    candidate_id: String,
+    #[serde(default)]
+    confirm_rights: bool,
+    target_language: String,
+    #[serde(default)]
+    auto_process: bool,
+}
+
+fn checked_target(raw: &str) -> Option<String> {
+    let l = raw.trim().to_ascii_lowercase();
+    (l != AUTO && valid_language(&l)).then_some(l)
+}
+
+pub async fn assisted_import(State(st): State<SharedState>, UrlPath(id): UrlPath<String>, Json(req): Json<AssistedImportReq>) -> Result<(StatusCode, Json<Job>), ApiError> {
+    client(&st)?;
+    let id = checked_session_id(&id)?;
+    if !req.confirm_rights {
+        return Err(rights_error());
+    }
+    if !valid_opaque_id(&req.candidate_id) {
+        return Err(ApiError::BadRequest("Pilihan berkas tidak valid. Muat ulang status sesi.".into()));
+    }
+    let target = checked_target(&req.target_language)
+        .ok_or_else(|| ApiError::BadRequest("Kode bahasa tujuan tidak valid (contoh: id, en, pt-br)".into()))?;
+    // Parameter job HANYA empat field ini: URL, nama/path Downloads, dan
+    // data sesi layanan tidak pernah masuk DB.
+    let job = st.jobs.enqueue_with(JobKind::ImportCloud, None, Some(json!({
+        "session_id": id,
+        "candidate_id": req.candidate_id,
+        "target_language": target,
+        "auto_process": req.auto_process,
+    }))).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
 // ---------- job unduhan sementara ----------
 
 #[derive(Deserialize)]
 struct DownloadResult {
     relative_path: String,
+    #[serde(default)]
+    size_bytes: Option<u64>,
     display_name: String,
 }
 
@@ -332,7 +505,197 @@ fn confined_tmp_file(tmp_root: &Path, relative: &str) -> Result<PathBuf, String>
     Ok(target)
 }
 
+/// Ukuran nyata + FFprobe + batas durasi untuk berkas tmp modul, jalur lama
+/// maupun terbantu. Klaim ukuran modul yang tidak cocok dengan filesystem
+/// ditolak; yang dipakai selanjutnya selalu ukuran nyata.
+async fn checked_tmp_size(st: &SharedState, path: &Path, claimed: Option<u64>) -> Result<u64, String> {
+    let meta = tokio::fs::metadata(path).await.map_err(|_| "Berkas hasil modul cloud tidak ditemukan.".to_string())?;
+    if !meta.is_file() {
+        return Err("Hasil modul cloud bukan berkas.".into());
+    }
+    if meta.len() == 0 || meta.len() > st.config.max_upload_bytes {
+        return Err("Berkas cloud kosong atau melebihi batas ukuran GenVora.".into());
+    }
+    if claimed.is_some_and(|n| n != meta.len()) {
+        return Err("Ukuran berkas hasil modul cloud tidak cocok dengan yang dilaporkan.".into());
+    }
+    let info = media::probe(path).await?;
+    if let Some(secs) = info.duration_secs {
+        if secs > (st.config.import_max_minutes * 60) as f64 {
+            return Err(format!("Video lebih panjang dari batas impor {} menit.", st.config.import_max_minutes));
+        }
+    }
+    Ok(meta.len())
+}
+
 pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Result<(), RunError> {
+    // Job terbantu dikenali dari parameter sesinya; job lama (item_id)
+    // berjalan persis seperti sebelumnya, tanpa migrasi.
+    if job.params.as_ref().is_some_and(|p| !p["session_id"].is_null()) {
+        run_assisted(st, job, cancel).await
+    } else {
+        run_download(st, job, cancel).await
+    }
+}
+
+async fn session_call(c: &CloudClient, session_id: &str, action: &str, job: &Job) -> Result<AssistedSession, ModuleError> {
+    c.call("POST", &format!("/v1/assisted/sessions/{session_id}/{action}"),
+        Some(json!({ "operation_id": job.id.to_string() }))).await
+}
+
+fn cleanup_unfinished(detail: &str) -> String {
+    format!("Video sudah masuk Pustaka, tetapi pembersihan berkas unduhan aslinya belum selesai ({detail}). Coba lagi job ini.")
+}
+
+/// Complete klaim sesudah finalisasi. Sukses ber-`message` (mis. berkas
+/// sumber berubah sejak klaim, jadi modul sengaja tidak menghapusnya) tetap
+/// sukses: Core tidak mencatat isi pesan itu (bisa memuat nama berkas), dan
+/// UI mengambilnya sendiri lewat GET sesi. `ignore_missing` hanya untuk
+/// retry yang medianya sudah ada: sesi di memori modul yang sudah hilang
+/// (`not_found_or_expired`) tidak bisa dibersihkan lagi, tetapi error lain
+/// apa pun tetap menggagalkan job agar pembersihannya diulang.
+async fn complete_claim(c: &CloudClient, session_id: &str, job: &Job, ignore_missing: bool) -> Result<(), String> {
+    match session_call(c, session_id, "complete", job).await {
+        Ok(session) => {
+            if session.message.is_some() {
+                tracing::warn!("complete unduhan terbantu sukses dengan pesan sesi; pesan ditampilkan UI lewat GET sesi");
+            }
+            Ok(())
+        }
+        Err(e) if ignore_missing && e.code == "not_found_or_expired" => Ok(()),
+        Err(e) => Err(cleanup_unfinished(&e.message)),
+    }
+}
+
+/// Pemrosesan otomatis opsional sesudah impor terbantu: hanya bila ada
+/// audio, belum ada transkrip, dan mesin transkripsi sehat (termasuk folder
+/// audio yang cocok). Mesin mati/tidak dikonfigurasi bukan kegagalan impor.
+/// Terjemahannya dirantai generik oleh job transkripsi (`auto_translate`).
+async fn maybe_auto_process(st: &SharedState, rec: &MediaRecord, target: &str, auto: bool) {
+    if !auto || rec.info.audio.is_empty() || rec.transcript.is_some() {
+        return;
+    }
+    let Some(engine) = &st.engine else { return };
+    match engine.health().await {
+        Some(h) if crate::same_path(&h.audio_root, &st.storage.audio_root()) => {}
+        _ => {
+            tracing::warn!("pemrosesan otomatis dilewati: mesin transkripsi tidak sehat");
+            return;
+        }
+    }
+    if let Err(e) = st.jobs.enqueue_with(JobKind::Transcribe, Some(rec.id), Some(json!({
+        "language": null,
+        "auto_translate": { "target_language": target },
+    }))).await {
+        tracing::warn!("gagal menjadwalkan transkripsi otomatis: {e:?}");
+    }
+}
+
+/// Override bahasa tujuan per video; field override lain yang sudah ada
+/// dipertahankan.
+async fn apply_target_override(st: &SharedState, id: Uuid, target: &str) -> Result<MediaRecord, String> {
+    let target = target.to_string();
+    st.storage.update_record(id, move |r| {
+        let mut ov = r.overrides.clone().unwrap_or_default();
+        ov.target_language = Some(target);
+        r.overrides = Some(ov);
+    }).await.ok().flatten()
+        .ok_or_else(|| "Video sudah masuk Pustaka, tetapi bahasa tujuannya belum tersimpan. Coba lagi job ini.".to_string())
+}
+
+async fn run_assisted(st: &SharedState, job: &Job, cancel: CancellationToken) -> Result<(), RunError> {
+    let fail = |m: String| RunError::Failed(m);
+    let p = job.params.clone().unwrap_or(serde_json::Value::Null);
+    let (Some(session_id), Some(candidate_id), Some(target)) = (
+        p["session_id"].as_str().filter(|id| valid_opaque_id(id)).map(str::to_string),
+        p["candidate_id"].as_str().filter(|id| valid_opaque_id(id)).map(str::to_string),
+        p["target_language"].as_str().and_then(checked_target),
+    ) else {
+        return Err(fail("Job unduhan terbantu tanpa sesi, pilihan, atau bahasa yang valid".into()));
+    };
+    let auto = p["auto_process"].as_bool().unwrap_or(false);
+
+    // Id media = id job: retry sesudah finalisasi berhasil (mis. complete
+    // terputus) menemukan medianya, bukan mengklaim berkas kedua. Hanya
+    // sesi yang sudah hilang dari memori modul (`not_found_or_expired`) yang
+    // boleh diabaikan; modul tidak dikonfigurasi/tidak terjangkau, health
+    // gagal, dan error complete lain menggagalkan job dengan pesan bahwa
+    // videonya sudah di Pustaka tetapi pembersihannya belum selesai, supaya
+    // retry berikutnya benar-benar mencobanya lagi.
+    if let Ok(Some(_)) = st.storage.get_record(job.id).await {
+        let rec = apply_target_override(st, job.id, &target).await.map_err(fail)?;
+        let _ = st.jobs.set_media(job.id, rec.id).await;
+        let Some(c) = &st.cloud else {
+            return Err(fail(cleanup_unfinished("modul cloud tidak dikonfigurasi (GENVORA_CLOUD_URL)")));
+        };
+        c.verified_health(st).await.map_err(|e| fail(cleanup_unfinished(&e.message)))?;
+        complete_claim(c, &session_id, job, true).await.map_err(fail)?;
+        maybe_auto_process(st, &rec, &target, auto).await;
+        return Ok(());
+    }
+
+    let Some(c) = &st.cloud else {
+        return Err(fail("Modul cloud tidak dikonfigurasi (GENVORA_CLOUD_URL).".into()));
+    };
+    c.verified_health(st).await.map_err(|e| fail(e.message))?;
+    if cancel.is_cancelled() {
+        // Abort idempoten untuk operation job ini tetap dikirim, walau
+        // klaimnya belum tentu terdaftar di modul.
+        let _ = session_call(c, &session_id, "abort", job).await;
+        return Err(RunError::Cancelled);
+    }
+    // Claim: modul menyalin aman ke tmp-nya; berkas sumber pengguna belum
+    // disentuh sampai complete, jadi kegagalan apa pun sebelum itu cukup
+    // di-abort dan sumber tetap utuh. Abort dimiliki pemanggil ini, bukan
+    // `stream_result` (`cancel_request` kosong), agar SELALU terkirim untuk
+    // operation job ini: termasuk cancel saat permintaan claim masih
+    // dikirim/menunggu header, cancel di tengah NDJSON, dan error
+    // `cancelled` dari modul, yang tidak semuanya melewati cabang
+    // pembatalan di dalam stream.
+    let result = match stream_result(st, c, job,
+        &format!("/v1/assisted/sessions/{session_id}/claim"),
+        json!({ "candidate_id": candidate_id, "operation_id": job.id.to_string(), "max_bytes": st.config.max_upload_bytes }),
+        None,
+        &cancel).await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = session_call(c, &session_id, "abort", job).await;
+            return Err(e);
+        }
+    };
+    if cancel.is_cancelled() {
+        let _ = session_call(c, &session_id, "abort", job).await;
+        return Err(RunError::Cancelled);
+    }
+    let finish = async {
+        let path = confined_tmp_file(&st.storage.cloud_tmp_root(), &result.relative_path)?;
+        let size = checked_tmp_size(st, &path, result.size_bytes).await?;
+        // Finalisasi yang sama dengan upload (FFprobe ulang, nama internal
+        // aman), hanya transkripsi otomatis global ditekan: jalur ini
+        // memutuskan pemrosesan dari pilihan pengguna + health mesin.
+        // source_url sengaja kosong: tautan sensitif tidak disimpan.
+        finalize_upload_with_auto_transcribe(st, &path, size, sanitize_display_name(&result.display_name), job.id, false).await
+            .map_err(|e| e.user_message())
+    };
+    let rec = match finish.await {
+        Ok(rec) => rec,
+        Err(message) => {
+            let _ = session_call(c, &session_id, "abort", job).await; // tmp klaim dibersihkan modul, sumber utuh
+            return Err(fail(message));
+        }
+    };
+    // Sesudah finalisasi tidak ada abort lagi: berkas sudah di Pustaka.
+    let rec = apply_target_override(st, rec.id, &target).await.map_err(fail)?;
+    let _ = st.jobs.set_media(job.id, rec.id).await;
+    // Di sini sesi yang hilang pun gagal: yang mengabaikannya hanya retry
+    // yang medianya sudah ada.
+    complete_claim(c, &session_id, job, false).await.map_err(fail)?;
+    maybe_auto_process(st, &rec, &target, auto).await;
+    Ok(())
+}
+
+async fn run_download(st: &SharedState, job: &Job, cancel: CancellationToken) -> Result<(), RunError> {
     let fail = |m: String| RunError::Failed(m);
     let item_id = job.params.as_ref().and_then(|p| p["item_id"].as_str()).filter(|id| valid_item_id(id))
         .ok_or_else(|| fail("Job cloud tanpa item yang valid".into()))?.to_string();
@@ -343,22 +706,9 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
     let result = download(st, c, job, &item_id, &cancel).await?;
     let path = confined_tmp_file(&st.storage.cloud_tmp_root(), &result.relative_path).map_err(fail)?;
     let finish = async {
-        let meta = tokio::fs::metadata(&path).await.map_err(|_| "Berkas hasil modul cloud tidak ditemukan.".to_string())?;
-        if !meta.is_file() {
-            return Err("Hasil modul cloud bukan berkas.".to_string());
-        }
-        // Ukuran nyata dari filesystem, bukan klaim modul.
-        if meta.len() == 0 || meta.len() > st.config.max_upload_bytes {
-            return Err("Berkas cloud kosong atau melebihi batas ukuran GenVora.".to_string());
-        }
-        let info = media::probe(&path).await?;
-        if let Some(secs) = info.duration_secs {
-            if secs > (st.config.import_max_minutes * 60) as f64 {
-                return Err(format!("Video lebih panjang dari batas impor {} menit.", st.config.import_max_minutes));
-            }
-        }
+        let size = checked_tmp_size(st, &path, result.size_bytes).await?;
         let id = Uuid::new_v4();
-        let rec = finalize_upload(st, &path, meta.len(), sanitize_display_name(&result.display_name), id).await
+        let rec = finalize_upload(st, &path, size, sanitize_display_name(&result.display_name), id).await
             .map_err(|e| e.user_message())?;
         // source_url sengaja kosong: tautan sensitif tidak disimpan.
         let _ = st.jobs.set_media(job.id, rec.id).await;
@@ -374,11 +724,34 @@ pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Resu
 }
 
 async fn download(st: &SharedState, c: &CloudClient, job: &Job, item_id: &str, cancel: &CancellationToken) -> Result<DownloadResult, RunError> {
-    let body = json!({ "operation_id": job.id.to_string(), "max_bytes": st.config.max_upload_bytes }).to_string();
-    let path = format!("/v1/items/{item_id}/download");
+    stream_result(st, c, job, &format!("/v1/items/{item_id}/download"),
+        json!({ "operation_id": job.id.to_string(), "max_bytes": st.config.max_upload_bytes }),
+        Some((format!("/v1/operations/{}/cancel", job.id), json!({}))), cancel).await
+}
+
+async fn send_cancel_request(c: &CloudClient, cancel_request: &Option<(String, serde_json::Value)>) {
+    if let Some((path, body)) = cancel_request {
+        let _: Result<serde_json::Value, _> = c.call("POST", path, Some(body.clone())).await;
+    }
+}
+
+/// Satu operasi NDJSON modul (unduhan lama atau claim terbantu): progres
+/// diteruskan ke job, hasil/error terstruktur, diam terlalu lama = gagal,
+/// dan pembatalan menutup koneksi lalu mengirim permintaan batal operasi
+/// yang sesuai (`cancel_request`), termasuk bila batalnya tiba saat
+/// permintaan masih dikirim/menunggu header. Claim terbantu mengosongkan
+/// `cancel_request` karena abort-nya dikirim pemanggil untuk semua
+/// kegagalan dan pembatalan.
+async fn stream_result(st: &SharedState, c: &CloudClient, job: &Job, path: &str, body: serde_json::Value, cancel_request: Option<(String, serde_json::Value)>, cancel: &CancellationToken) -> Result<DownloadResult, RunError> {
+    let body = body.to_string();
     let (status, mut reader) = tokio::select! {
-        _ = cancel.cancelled() => return Err(RunError::Cancelled),
-        r = c.send("POST", &path, body.as_bytes(), MAX_DOWNLOAD_STREAM) =>
+        _ = cancel.cancelled() => {
+            // Future send dijatuhkan (koneksi tertutup), tetapi modul bisa
+            // sudah menerima operasinya, jadi batalnya tetap dikirim.
+            send_cancel_request(c, &cancel_request).await;
+            return Err(RunError::Cancelled);
+        }
+        r = c.send("POST", path, body.as_bytes(), MAX_DOWNLOAD_STREAM) =>
             r.map_err(|e| RunError::Failed(e.message))?,
     };
     if status != 200 {
@@ -393,18 +766,17 @@ async fn download(st: &SharedState, c: &CloudClient, job: &Job, item_id: &str, c
         let n = tokio::select! {
             _ = cancel.cancelled() => {
                 drop(reader); // menutup koneksi NDJSON = membatalkan di modul
-                let _: Result<serde_json::Value, _> =
-                    c.call("POST", &format!("/v1/operations/{}/cancel", job.id), Some(json!({}))).await;
+                send_cancel_request(c, &cancel_request).await;
                 return Err(RunError::Cancelled);
             }
             r = timeout(IDLE_TIMEOUT, reader.read_line(&mut line)) => match r {
-                Err(_) => return Err(RunError::Failed("Modul cloud tidak merespons (timeout unduhan).".into())),
-                Ok(Err(_)) => return Err(RunError::Failed("Koneksi ke modul cloud terputus di tengah unduhan.".into())),
+                Err(_) => return Err(RunError::Failed("Modul cloud tidak merespons (timeout operasi).".into())),
+                Ok(Err(_)) => return Err(RunError::Failed("Koneksi ke modul cloud terputus di tengah operasi.".into())),
                 Ok(Ok(n)) => n,
             },
         };
         if n == 0 {
-            return Err(RunError::Failed("Modul cloud berhenti sebelum unduhan selesai.".into()));
+            return Err(RunError::Failed("Modul cloud berhenti sebelum operasi selesai.".into()));
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
         match value["type"].as_str() {

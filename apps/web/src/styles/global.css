@@ -591,6 +591,11 @@ details summary:hover { color: var(--text); }
 .check { display: flex; gap: 0.7rem; align-items: flex-start; max-width: 68ch; line-height: 1.45; padding: 0.85rem 1rem; border-radius: var(--radius-card); background: var(--surface-muted); border: 1px solid rgba(110, 240, 170, 0.13); cursor: pointer; }
 .check input { margin-top: 0.22rem; width: 1.15rem; height: 1.15rem; flex: none; }
 .import-status { width: 100%; }
+.assisted-box { display: grid; gap: 0.8rem; justify-items: start; width: 100%; min-width: 0; }
+.assisted-box h3, .assisted-box p { margin: 0; }
+.assisted-box form { display: grid; gap: 0.8rem; justify-items: start; width: 100%; min-width: 0; }
+.assisted-box .url-row, .assisted-box fieldset { width: 100%; }
+.assisted-box code { overflow-wrap: anywhere; }
 .relay-opts { margin-top: 0.7rem; }
 .relay-opts input { width: 100%; margin: 0.3rem 0; }
 .prepare {

@@ -93,14 +93,14 @@ class ManageTests(unittest.TestCase):
         return target
 
     def test_install_update_rollback_and_data_survives(self):
-        self.assertEqual(self.manager.install_or_update(MODULE_DIR)["current"], "0.1.0")
+        self.assertEqual(self.manager.install_or_update(MODULE_DIR)["current"], "1.0.0")
         marker = self.root / "data" / "config" / "penanda.txt"
         marker.parent.mkdir(parents=True)
         marker.write_text("data operator")
-        state = self.manager.install_or_update(self.candidate("0.2.0"))
-        self.assertEqual((state["current"], state["previous"]), ("0.2.0", "0.1.0"))
+        state = self.manager.install_or_update(self.candidate("1.1.0"))
+        self.assertEqual((state["current"], state["previous"]), ("1.1.0", "1.0.0"))
         state = self.manager.rollback()
-        self.assertEqual((state["current"], state["previous"]), ("0.1.0", "0.2.0"))
+        self.assertEqual((state["current"], state["previous"]), ("1.0.0", "1.1.0"))
         self.assertEqual(marker.read_text(), "data operator")
 
     def test_broken_candidates_never_replace_current(self):
@@ -116,12 +116,78 @@ class ManageTests(unittest.TestCase):
         def missing(target, manifest):
             (target / "genvora_cloud" / "api.py").unlink()
 
-        for version, mutate in [("0.3.0", wrong_protocol), ("0.4.0", crash), ("0.5.0", missing)]:
+        def missing_assisted(target, manifest):
+            (target / "genvora_cloud" / "assisted.py").unlink()
+
+        for version, mutate in [("1.3.0", wrong_protocol), ("1.4.0", crash),
+                                ("1.5.0", missing), ("1.6.0", missing_assisted)]:
             with self.assertRaises(manage_module.ManageError):
                 self.manager.install_or_update(self.candidate(version, mutate))
-            self.assertEqual(self.manager.state()["current"], "0.1.0")
+            self.assertEqual(self.manager.state()["current"], "1.0.0")
         with self.assertRaises(manage_module.ManageError):
             self.manager.rollback()
+
+    def test_newer_bundled_module_is_activated_once_and_rollback_is_respected(self):
+        # Keadaan operator lama: modul 0.1.0 terpasang, repository lalu
+        # membawa bundel 1.0.0. cloud.sh (current_dir) harus mengaktifkannya,
+        # bukan diam-diam terus menjalankan modul lama.
+        self.assertEqual(self.manager.install_or_update(self.candidate("0.1.0"))["current"],
+                         "0.1.0")
+        self.assertEqual(self.manager.current_dir(MODULE_DIR).name, "1.0.0")
+        self.assertEqual(self.manager.state()["previous"], "0.1.0")
+        # Rollback sengaja operator tidak dilawan start berikutnya, dan
+        # keputusannya tercatat eksplisit, bukan disimpulkan dari direktori.
+        rolled = self.manager.rollback()
+        self.assertEqual((rolled["current"], rolled["rolled_back_from"]), ("0.1.0", "1.0.0"))
+        self.assertEqual(self.manager.current_dir(MODULE_DIR).name, "0.1.0")
+        # State lama sebelum penanda ada: previous yang sama tetap dihormati
+        # (previous hanya pernah diisi versi yang benar-benar pernah aktif).
+        (self.root / "state.json").write_text(json.dumps(
+            {"current": "0.1.0", "previous": "1.0.0"}))
+        self.assertEqual(self.manager.current_dir(MODULE_DIR).name, "0.1.0")
+        # Bundel yang lebih lama dari versi aktif tidak menurunkan versi.
+        self.manager.install_or_update(self.candidate("2.0.0"))
+        self.assertEqual(self.manager.current_dir(MODULE_DIR).name, "2.0.0")
+
+    def test_staged_but_never_activated_bundle_is_validated_and_activated(self):
+        # Proses mati sesudah staging 1.0.0 selesai disalin tetapi sebelum
+        # state ditulis: direktori versinya ada, tetapi itu bukan rollback.
+        self.manager.install_or_update(self.candidate("0.1.0"))
+        self.manager._stage(MODULE_DIR, manage_module.validate_candidate(MODULE_DIR))
+        self.assertTrue((self.root / "versions" / "1.0.0").is_dir())
+        self.assertEqual(self.manager.state()["current"], "0.1.0")
+        self.assertEqual(self.manager.current_dir(MODULE_DIR).name, "1.0.0",
+                         "staging belum aktif dilanjutkan, bukan disamakan rollback")
+        self.assertEqual(self.manager.state()["previous"], "0.1.0")
+
+    def test_different_or_broken_staged_dir_is_reported_not_activated(self):
+        self.manager.install_or_update(self.candidate("0.1.0"))
+        staged = self.root / "versions" / "1.0.0"
+        shutil.copytree(MODULE_DIR, staged, ignore=shutil.ignore_patterns("__pycache__"))
+        (staged / "README.md").write_text("isi lain\n")
+        with self.assertRaises(manage_module.ManageError) as caught:
+            self.manager.current_dir(MODULE_DIR)
+        self.assertIn("isi berbeda", str(caught.exception))
+        self.assertEqual(self.manager.state()["current"], "0.1.0", "modul lama tetap aktif")
+        (staged / "genvora_cloud" / "assisted.py").unlink()
+        with self.assertRaises(manage_module.ManageError):
+            self.manager.current_dir(MODULE_DIR)
+        self.assertEqual(self.manager.state()["current"], "0.1.0")
+
+    def test_incomplete_staging_is_reported_in_status(self):
+        self.manager.install_or_update(MODULE_DIR)
+        (self.root / "versions" / ".staging-terputus").mkdir()
+        status = self.manager.status()
+        self.assertEqual(status["installed"], ["1.0.0"])
+        self.assertEqual(status["incomplete_staging"], [".staging-terputus"])
+
+    def test_pre_assisted_version_does_not_require_assisted_file(self):
+        def drop_assisted(target, manifest):
+            (target / "genvora_cloud" / "assisted.py").unlink()
+
+        old = self.candidate("0.1.0", drop_assisted)
+        self.assertEqual(manage_module.validate_candidate(old)["version"], "0.1.0",
+                         "rollback ke modul sebelum 1.0.0 harus tetap bisa divalidasi")
 
 
 if __name__ == "__main__":

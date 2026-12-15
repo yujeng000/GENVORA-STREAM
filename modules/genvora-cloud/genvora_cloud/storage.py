@@ -2,8 +2,10 @@
 
 Data modul tinggal di bawah storage Core
 (``storage/modules/genvora-cloud/data/``) agar cadangan ``storage/`` tetap
-satu kesatuan dan berkas sementara satu filesystem dengan Pustaka. Modul
-tidak pernah menulis di luar direktori ini.
+satu kesatuan dan berkas sementara satu filesystem dengan Pustaka. Satu-
+satunya sentuhan modul di luar direktori ini adalah unduhan terbantu:
+membaca folder unduhan operator selama sesi dan menghapus berkas terpilih
+di sana hanya sesudah Core memastikan videonya masuk Pustaka.
 
 Jujur soal batas: stdlib Python tidak memberi enkripsi at-rest yang layak
 dan modul ini tidak mengarang kripto sendiri. Kredensial dan token

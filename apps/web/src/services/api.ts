@@ -1,5 +1,6 @@
 import type {
   AuthState,
+  CloudAssistedSession,
   CloudAuthStatus,
   CloudDeviceStart,
   CloudItem,
@@ -95,6 +96,13 @@ export const api = {
     request<CloudItem>('/cloud/resolve', json('POST', { url, extraction_code: extractionCode || null })),
   cloudImport: (itemId: string, confirmRights: boolean) =>
     request<Job>('/cloud/import', json('POST', { item_id: itemId, confirm_rights: confirmRights })),
+  /** Unduh terbantu (GenVora-Cloud v1.0.0): pengguna login dan mengunduh sendiri di situs resmi; tidak ada kata sandi/cookie di sini. */
+  cloudAssistedStart: (url: string, confirmRights: boolean) =>
+    request<CloudAssistedSession>('/cloud/assisted/sessions', json('POST', { url, confirm_rights: confirmRights })),
+  cloudAssistedSession: (id: string) => request<CloudAssistedSession>(`/cloud/assisted/sessions/${enc(id)}`),
+  cloudAssistedCancel: (id: string) => request<CloudAssistedSession>(`/cloud/assisted/sessions/${enc(id)}/cancel`, json('POST', {})),
+  cloudAssistedImport: (id: string, candidateId: string, confirmRights: boolean, targetLanguage: string, autoProcess: boolean) =>
+    request<Job>(`/cloud/assisted/sessions/${enc(id)}/import`, json('POST', { candidate_id: candidateId, confirm_rights: confirmRights, target_language: targetLanguage, auto_process: autoProcess })),
   getVideoSettings: (id: string) => request<VideoSettingsResponse>(`/media/${enc(id)}/settings`),
   putVideoSettings: (id: string, o: VideoOverrides) => request<VideoSettingsResponse>(`/media/${enc(id)}/settings`, json('PUT', o)),
   translationStatus: () => request<TranslationStatus>('/translation'),

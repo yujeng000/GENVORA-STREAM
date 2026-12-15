@@ -16,7 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from genvora_cloud.api import validate_public_https_url, valid_api_domain  # noqa: E402
 from genvora_cloud.protocol import CloudError  # noqa: E402
 from genvora_cloud.recovery import map_errno, retry_idempotent  # noqa: E402
-from genvora_cloud.resolver import parse_share_link, validate_extraction_code  # noqa: E402
+from genvora_cloud.resolver import (  # noqa: E402
+    ASSISTED_SHARE_HOSTS, parse_assisted_share_link, parse_share_link, validate_extraction_code,
+)
 from mock_upstream import (  # noqa: E402
     MOCK_CREDENTIALS, VIDEO_BYTES, MockTransport, json_response, login, make_service, mode_of,
 )
@@ -42,6 +44,75 @@ class LinkTests(unittest.TestCase):
         ]:
             with self.assertRaises(CloudError, msg=str(bad)):
                 parse_share_link(bad)
+
+    # Daftar persis yang disetujui: test ini sengaja mengulanginya supaya
+    # penambahan host diam-diam gagal di sini, bukan lolos begitu saja.
+    ASSISTED_HOSTS = {
+        "terabox.com", "www.terabox.com", "terasharelink.com", "www.terasharelink.com",
+        "1024terabox.com", "www.1024terabox.com", "1024tera.com", "www.1024tera.com",
+        "teraboxapp.com", "www.teraboxapp.com", "terabox.app", "www.terabox.app",
+        "teraboxshare.com", "www.teraboxshare.com", "terafileshare.com",
+        "www.terafileshare.com", "terasharefile.com", "www.terasharefile.com",
+        "freeterabox.com", "www.freeterabox.com", "teraboxlink.com", "www.teraboxlink.com",
+    }
+
+    def test_assisted_accepts_every_allowlisted_host_with_the_same_code(self):
+        self.assertEqual(set(ASSISTED_SHARE_HOSTS), self.ASSISTED_HOSTS)
+        self.assertEqual(len(ASSISTED_SHARE_HOSTS), 22)
+        for host in sorted(self.ASSISTED_HOSTS):
+            self.assertEqual(parse_assisted_share_link(f"https://{host}/s/1FixtureKode_123"),
+                             "1FixtureKode_123", host)
+        self.assertEqual(parse_assisted_share_link("HTTPS://WWW.TERASHARELINK.COM/s/1-FixtureKode"),
+                         "1-FixtureKode", "huruf besar skema/host dan bentuk 1-... sah")
+        self.assertEqual(parse_assisted_share_link(f"  {LINK}  "), "1MockKode_123")
+
+    def test_open_platform_still_rejects_every_non_official_host(self):
+        for host in sorted(self.ASSISTED_HOSTS - {"www.terabox.com"}):
+            with self.assertRaises(CloudError, msg=host):
+                parse_share_link(f"https://{host}/s/1FixtureKode")
+
+    def test_assisted_rejects_everything_outside_the_exact_allowlist(self):
+        for bad in [
+            "http://terasharelink.com/s/1abc", "https://u:p@terasharelink.com/s/1abc",
+            "https://@terasharelink.com/s/1abc", "https://:@terasharelink.com/s/1abc",
+            "https://u@terasharelink.com/s/1abc", "https://terasharelink.com:0/s/1abc",
+            "https://terasharelink.com:443/s/1abc", "https://terasharelink.com:/s/1abc",
+            "https://terasharelink.com/s/1abc?x=1", "https://terasharelink.com/s/1abc?",
+            "https://terasharelink.com/s/1abc#f", "https://terasharelink.com/s/1abc#",
+            "https://dm.terasharelink.com/s/1abc", "https://m.www.terabox.com/s/1abc",
+            "https://terasharelink.com./s/1abc", "https://www.terabox.com./s/1abc",
+            "https://teraboxlinks.com/s/1abc", "https://teraboxlink.fun/s/1abc",
+            "https://www.terabox.com.contoh.com/s/1abc",
+            "https://terasharelink.com.contoh.com/s/1abc",
+            "https://xwww.terabox.com/s/1abc", "https://palsu-terabox.com/s/1abc",
+            "https://terabox-com.com/s/1abc", "https://xn--terabox-9ya.com/s/1abc",
+            "https://ter\u0430box.com/s/1abc",  # homoglyph Kiril, bukan huruf a Latin
+            "https://contoh.com/s/1abc", "https://4funbox.com/s/1abc",
+            "https://127.0.0.1/s/1abc", "https://terasharelink.com/sharing/link?surl=abc",
+            "https://terasharelink.com/sharing/link", "https://terasharelink.com/s/1abc/",
+            "https://terasharelink.com/s/2abc", "https://terasharelink.com/s/1",
+            "https://terasharelink.com/x/1abc", "https://terasharelink.com/s/1abc/lebih",
+            "https://terasharelink.com/s/1a%20b", "https://terasharelink.com/s/1a%2Fb",
+            "https://terasharelink.com/s/%31abc", "https://terasharelink.com/s/1a\tbc",
+            "https://terasharelink.com/s/1" + "a" * 300, "", None, "bukan url",
+        ]:
+            with self.assertRaises(CloudError, msg=str(bad)):
+                parse_assisted_share_link(bad)
+
+    def test_empty_userinfo_port_zero_and_empty_query_fragment_are_rejected(self):
+        # Celah truthiness validator lama, kini tertutup di kedua jalur.
+        for parser in (parse_share_link, parse_assisted_share_link):
+            for bad in ["https://@www.terabox.com/s/1abc", "https://:@www.terabox.com/s/1abc",
+                        "https://www.terabox.com:0/s/1abc", "https://www.terabox.com:/s/1abc",
+                        "https://www.terabox.com/s/1abc?", "https://www.terabox.com/s/1abc#"]:
+                with self.assertRaises(CloudError, msg=bad):
+                    parser(bad)
+
+    def test_assisted_error_never_echoes_the_input(self):
+        with self.assertRaises(CloudError) as caught:
+            parse_assisted_share_link("https://contoh.com/s/1KodeRahasiaFixture")
+        self.assertNotIn("KodeRahasiaFixture", str(caught.exception))
+        self.assertNotIn("contoh.com", str(caught.exception))
 
     def test_extraction_code_follows_the_documented_shape(self):
         self.assertEqual(validate_extraction_code("a1b2"), "a1b2")
@@ -175,6 +246,14 @@ class ResolveDownloadTests(unittest.TestCase):
             with self.assertRaises(CloudError) as caught:
                 self.service.resolver.resolve(LINK, "a1b2")
             self.assertEqual(caught.exception.code, code)
+
+    def test_resolve_rejects_a_share_alias_before_any_transport(self):
+        before = len(self.transport.calls)
+        with self.assertRaises(CloudError) as caught:
+            self.service.resolver.resolve("https://terasharelink.com/s/1FixtureKode", "a1b2")
+        self.assertEqual(caught.exception.code, "invalid_link")
+        self.assertEqual(len(self.transport.calls), before,
+                         "alias ditolak lokal; tidak ada DNS/transport untuk host itu")
 
     def test_item_ttl(self):
         item = self.service.resolver.resolve(LINK, "a1b2")

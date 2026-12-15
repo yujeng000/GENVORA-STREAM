@@ -36,6 +36,8 @@ _ITEM_RE = re.compile(r"^/v1/items/([^/]+)$")
 _DOWNLOAD_RE = re.compile(r"^/v1/items/([^/]+)/download$")
 _OPERATION_RE = re.compile(r"^/v1/operations/([^/]+)$")
 _CANCEL_RE = re.compile(r"^/v1/operations/([^/]+)/cancel$")
+_ASSISTED_RE = re.compile(r"^/v1/assisted/sessions/([^/]+)$")
+_ASSISTED_ACTION_RE = re.compile(r"^/v1/assisted/sessions/([^/]+)/(cancel|claim|complete|abort)$")
 
 
 def is_loopback(host):
@@ -104,7 +106,7 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
-    server_version = "GenVoraCloud/0.1"
+    server_version = "GenVoraCloud/1.0.0"
     timeout = SOCKET_TIMEOUT
 
     def log_message(self, fmt, *args):
@@ -173,6 +175,9 @@ class Handler(BaseHTTPRequestHandler):
             match = _OPERATION_RE.match(self.path)
             if match:
                 return self._json(200, self.service.downloads.status(require_id(match.group(1), "operation_id")))
+            match = _ASSISTED_RE.match(self.path)
+            if match:
+                return self._json(200, self.service.assisted.get(require_id(match.group(1), "session_id")))
             raise CloudError("not_found_or_expired", "Tidak ditemukan")
         except CloudError as e:
             self._json(e.status, e.payload())
@@ -193,6 +198,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, self.service.auth.poll_device_login())
             if self.path == "/v1/resolve":
                 return self._json(200, self.service.resolver.resolve(body.get("url"), body.get("extraction_code")))
+            if self.path == "/v1/assisted/sessions":
+                return self._json(200, self.service.assisted.start(
+                    body.get("url"), body.get("max_bytes"), body.get("max_duration_secs")))
+            match = _ASSISTED_ACTION_RE.match(self.path)
+            if match:
+                session_id = require_id(match.group(1), "session_id")
+                action = match.group(2)
+                if action == "cancel":
+                    return self._json(200, self.service.assisted.cancel(session_id))
+                operation_id = require_id(body.get("operation_id"), "operation_id")
+                if action == "claim":
+                    candidate_id = require_id(body.get("candidate_id"), "candidate_id")
+                    return self._ndjson(lambda on_progress: self.service.assisted.claim(
+                        session_id, candidate_id, operation_id, body.get("max_bytes"), on_progress))
+                if action == "complete":
+                    return self._json(200, self.service.assisted.complete(session_id, operation_id))
+                return self._json(200, self.service.assisted.abort(session_id, operation_id))
             match = _CANCEL_RE.match(self.path)
             if match:
                 return self._json(200, self.service.downloads.cancel(require_id(match.group(1), "operation_id")))
@@ -209,6 +231,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _download(self, item_id, body):
         operation_id = require_id(body.get("operation_id"), "operation_id")
+        return self._ndjson(lambda on_progress: self.service.downloads.download(
+            item_id, operation_id, body.get("max_bytes"), on_progress))
+
+    def _ndjson(self, produce):
+        """Satu operasi berkas berbatas: progres NDJSON lalu hasil/error."""
         if not self.server.download_slots.acquire(blocking=False):
             raise CloudError("busy", "Modul sibuk: terlalu banyak unduhan.", retryable=True)
         try:
@@ -217,8 +244,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             try:
-                result = self.service.downloads.download(
-                    item_id, operation_id, body.get("max_bytes"),
+                result = produce(
                     lambda value: self._line({"type": "progress", "value": round(value, 4)}))
                 self._line({"type": "result", "data": result})
             except CloudError as e:
@@ -255,8 +281,11 @@ def main(argv=None):
         print(f"[cloud] {e}", file=sys.stderr)
         return 2
     state = service.auth.status()["state"]
+    assisted = service.assisted.capabilities()
+    assisted_state = assisted["downloads_dir"] if assisted["assisted_download"] else "nonaktif"
     print(f"[cloud] GenVora-Cloud {service.manifest['version']} siap di http://{a.host}:{a.port} "
-          f"(auth={state}, data_root={service.data.root})", file=sys.stderr)
+          f"(auth={state}, unduhan_terbantu={assisted_state}, data_root={service.data.root})",
+          file=sys.stderr)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

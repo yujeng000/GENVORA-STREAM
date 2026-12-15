@@ -22,6 +22,13 @@ pub fn sanitize_display_name(raw: &str) -> String {
 /// menulis metadata, dan menjadwalkan konversi bila file asli tidak bisa diputar browser.
 /// File sementara `tmp` selalu dibersihkan bila gagal.
 pub async fn finalize_upload(st: &SharedState, tmp: &Path, size: u64, display_name: String, id: Uuid) -> Result<MediaRecord, ApiError> {
+    finalize_upload_with_auto_transcribe(st, tmp, size, display_name, id, true).await
+}
+
+/// Varian untuk jalur yang mengatur pemrosesan lanjutan sendiri (mis. impor
+/// terbantu): `auto_transcribe=false` menekan transkripsi otomatis global
+/// tanpa mengubah validasi, penempatan, atau persiapan playback.
+pub async fn finalize_upload_with_auto_transcribe(st: &SharedState, tmp: &Path, size: u64, display_name: String, id: Uuid, auto_transcribe: bool) -> Result<MediaRecord, ApiError> {
     let fail = |e: ApiError| async move {
         let _ = tokio::fs::remove_file(tmp).await;
         Err::<MediaRecord, ApiError>(e)
@@ -70,7 +77,7 @@ pub async fn finalize_upload(st: &SharedState, tmp: &Path, size: u64, display_na
             tracing::warn!("gagal menjadwalkan konversi: {e:?}");
         }
     }
-    if st.config.auto_transcribe && st.engine.is_some() && !rec.info.audio.is_empty() {
+    if auto_transcribe && st.config.auto_transcribe && st.engine.is_some() && !rec.info.audio.is_empty() {
         let wants_subtitles = st.options.read().await.effective().options.subtitle_mode != crate::options::SubtitleMode::Off;
         if wants_subtitles {
             if let Err(e) = st.jobs.enqueue_with(JobKind::Transcribe, Some(id), Some(serde_json::json!({ "language": null }))).await {

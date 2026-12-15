@@ -195,8 +195,8 @@ export function Streaming() {
       <CloudPanel />
 
       <p className="muted note">
-        DRM dan login tidak dilewati. Modul TeraBox resmi ada, tetapi mati secara default dan belum terverifikasi nyata tanpa kredensial sah dari
-        TeraBox.
+        DRM dan login tidak dilewati. Modul TeraBox mati secara default; alur terbantunya memakai unduhan resmi yang Anda lakukan sendiri di
+        browser, sedangkan adapter Open Platform tetap belum terverifikasi nyata tanpa kredensial sah dari TeraBox.
       </p>
     </>
   );
