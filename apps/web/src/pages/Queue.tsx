@@ -147,6 +147,8 @@ export function Queue() {
                     <Link to={`/watch/${j.media_id}`} className="truncate">
                       {names.get(j.media_id)}
                     </Link>
+                  ) : j.kind === 'import_cloud' ? (
+                    <span className="truncate">Cloud</span>
                   ) : j.kind === 'import_url' ? (
                     <span className="truncate">{hostOf(importUrlOf(j)) || 'Tautan'}</span>
                   ) : (

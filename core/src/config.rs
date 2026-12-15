@@ -381,6 +381,10 @@ pub struct Config {
     pub tts: TtsConfig,
     /// Jeda basis antar retry provider (ms, digandakan tiap retry; 0..=10000).
     pub provider_retry_backoff_ms: u64,
+    /// URL modul cloud loopback (v0.10). None = mati, bawaan.
+    pub cloud_url: Option<String>,
+    /// Rahasia lokal opsional Core<->modul cloud, bukan kunci layanan cloud.
+    pub cloud_token: Option<Secret>,
 }
 
 impl Config {
@@ -410,6 +414,8 @@ impl Config {
             translation: TranslationConfig::default(),
             tts: TtsConfig::default(),
             provider_retry_backoff_ms: 1000,
+            cloud_url: None,
+            cloud_token: None,
         }
     }
 
@@ -485,6 +491,14 @@ impl Config {
         crate::translation::build_chain(&c.translation)?; // gagal cepat bila konfigurasi salah
         c.tts = tts_from_env(&raw_env)?;
         crate::tts::build_chain(&c.tts)?; // gagal cepat bila konfigurasi salah
+        c.cloud_url = match get("GENVORA_CLOUD_URL").as_deref() {
+            None | Some("off") | Some("none") => None,
+            Some(u) => Some(u.to_string()),
+        };
+        c.cloud_token = get("GENVORA_CLOUD_TOKEN").map(Secret::new);
+        if let Some(u) = &c.cloud_url {
+            crate::cloud::CloudClient::from_url(u, None)?;
+        }
         Ok(c)
     }
 }

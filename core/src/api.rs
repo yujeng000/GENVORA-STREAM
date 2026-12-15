@@ -5,7 +5,7 @@ use crate::{
     jobs::{Job, JobKind},
     media,
     options::{EffectiveOptions, ProcessingOptions, VideoOverrides, AUTO},
-    dubbing, providers, relay, sources, subtitles, transcript, translate, tus, upload,
+    cloud, dubbing, providers, relay, sources, subtitles, transcript, translate, tus, upload,
     storage::MediaRecord,
     url_guard, SharedState,
 };
@@ -64,6 +64,12 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/sources/resolve", post(resolve_source))
         .route("/api/sources/import", post(import_source))
         .route("/api/relay", post(relay::create))
+        .route("/api/cloud", get(cloud::status))
+        .route("/api/cloud/auth/start", post(cloud::auth_start))
+        .route("/api/cloud/auth/poll", post(cloud::auth_poll))
+        .route("/api/cloud/logout", post(cloud::logout))
+        .route("/api/cloud/resolve", post(cloud::resolve))
+        .route("/api/cloud/import", post(cloud::import))
         .route("/api/relay/:id/x", get(relay::fetch))
         .route("/api/media", get(list_media))
         .route("/api/media/:id", get(get_media).delete(delete_media))

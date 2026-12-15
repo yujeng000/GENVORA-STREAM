@@ -448,7 +448,7 @@ async fn chain_retry_per_item_fallback_history_monitoring_and_auth() {
     assert_eq!((st["providers"][1]["priority"].as_u64(), st["providers"][1]["role"].as_str(), st["providers"][1]["timeout_secs"].as_u64()), (Some(2), Some("fallback"), Some(9)));
     assert!(st["providers"][0]["checked_at"].as_u64().unwrap() > 0);
     let (_, all) = get_json(&e, "/api/providers").await;
-    assert_eq!(all["version"], "0.8.0");
+    assert_eq!(all["version"], "0.10.0");
     assert_eq!(all["job_concurrency"], 1);
     assert!(all["jobs"]["succeeded"].as_u64().unwrap() >= 2);
     assert_eq!((all["tts"]["configured"].as_bool(), all["tts"]["providers"].as_array().unwrap().len()), (Some(false), 0));
@@ -693,7 +693,7 @@ async fn dubbing_ffprobe_fallback_unsyncable_stays_and_voice_invalidates_cache()
 #[test]
 fn openapi_documents_every_v06_route_and_schema() {
     let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../shared/contracts/openapi.yaml")).unwrap();
-    assert!(spec.contains("version: 0.8.0"));
+    assert!(spec.contains("version: 0.10.0"));
     for path in ["/api/providers", "/api/providers/history"] {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");
     }

@@ -5,7 +5,7 @@
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
 **Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Inventaris audit komponen pihak ketiga ada di [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — bukan SBOM lengkap dan bukan klaim aman-komersial; pemeriksaan sebelum rilis tetap perlu.
-**Versi saat ini:** tahap v0.9 (redesign UI/UX) di atas v0.8 `482540f`: web UI gelap botanical/emerald glassmorphism dengan orb dari status job SSE nyata, pencarian header nyata, dan dashboard dari data backend nyata — tanpa perubahan backend, API, skema, migrasi, dependensi, fitur besar, atau model baru, di samping seluruh pipeline dan E2E v0.8. Karena backend tidak disentuh, versi paket dan yang tampil di UI tetap **v0.8.0** sampai tahap penutupan menaikkan nomor versi. Batas penting: **tidak ada engine/suara TTS nyata yang dibundel atau teruji** (`mock` hanya nada sinus tiruan), bahan E2E lokal deterministik (bukan situs/model nyata), yt-dlp tetap mengikuti redirect sendiri, dan ini bukan rilis publik. Lihat [Status v0.9](#status-v09), `V0.9-RELEASE-NOTES.md`, `docs/E2E.md`.
+**Versi saat ini:** **v0.10.0**, tahap GenVora-Cloud & TeraBox di atas v0.9 `7067887`: modul cloud mandiri Python stdlib (protokol provider cloud v1 pertama, worker loopback yang dijalankan operator, mati secara default), adapter TeraBox Open Platform resmi, job `import_cloud` ke Pustaka, update/rollback modul lokal, dan panel UI minimal — tanpa migrasi database, dependensi baru, suara natural, atau rilis publik. Batas penting: **login, metadata, streaming, dan unduhan TeraBox nyata belum terverifikasi** karena kredensial aplikasi resmi tergerbang pengajuan dan proyek ini belum memilikinya; tanpa kredensial sah operator modul nonaktif dan test hanya mock/fixture lokal. `mock` TTS tetap nada sinus tiruan. Lihat [Status v0.10](#status-v010), `V0.10-RELEASE-NOTES.md`, `modules/genvora-cloud/README.md`.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -106,7 +106,7 @@ Yang berjalan di v0.2:
   - Pengguna **wajib mencentang pernyataan berhak mengunduh** (API menolak tanpa `confirm_rights`). Ini pernyataan, bukan penegakan: tanggung jawab hukum tetap pada Anda, dan banyak situs (termasuk YouTube) melarang pengunduhan di ketentuan layanannya.
   - Ditolak sebelum mengunduh: siaran langsung, video lebih panjang dari batas, URL yang mengarah ke jaringan privat. Hasil unduhan divalidasi isinya (FFprobe) seperti upload. Tidak ada dukungan cookie/login, jadi video privat, berumur-terbatas, atau yang meminta verifikasi "bukan robot" akan gagal dengan pesan dari yt-dlp.
   - Situs besar sering mengubah pertahanannya sehingga yt-dlp perlu diperbarui (`pip install -U yt-dlp`). Kegagalan unduhan dari situs tertentu adalah hal yang wajar dan bukan bug aplikasi.
-- **TeraBox**: **tidak diimplementasikan**, karena belum ada metode akses yang sah dan stabil (lihat `providers/terabox/README.md`).
+- **TeraBox (v0.10, dengan catatan besar)**: API/OAuth resmi Open Platform ada, dan modul mandiri `modules/genvora-cloud/` mengimplementasikan adapter resminya (device code, tautan berkode ekstraksi, unduhan sementara ke Pustaka). Kredensial aplikasinya tergerbang pengajuan dan proyek ini belum memilikinya, jadi modul mati secara default, nonaktif tanpa kredensial sah operator, dan **belum terverifikasi terhadap layanan nyata**. Tidak ada cookie manual, password akun, endpoint tidak resmi, atau pihak ketiga. Lihat `modules/genvora-cloud/README.md`.
 - **Relay HLS/MP4 (opt-in)**: dengan `GENVORA_RELAY_ENABLED=1`, backend mengambil playlist dan segmen dari sumber lalu meneruskannya ke browser tanpa menyimpan ke disk. Ini mengatasi sumber yang memblokir CORS atau mewajibkan `Referer` (opsional diisi di halaman Streaming; yt-dlp juga mengisinya otomatis). Tidak mengatasi tautan kedaluwarsa, DRM, login, atau blokir berdasarkan IP. Playlist ditulis ulang dan setiap URL ditandatangani HMAC, sehingga relay bukan proxy terbuka.
 
 ### B. Local Video Upload
@@ -199,7 +199,7 @@ Rust + Axum, **satu crate** `core/` (modular monolith). Modul sebagai file/modul
 Berjalan sebagai **worker HTTP lokal** (hanya loopback) yang dipanggil Job Manager. Yang sudah ada: **`engines/whisper`** (v0.3), worker stdlib Python yang membungkus faster-whisper atau whisper.cpp (`whisper-cli`) — plus `FakeTranscriber` (`--fake`) untuk uji/demo tanpa model — dengan protokol NDJSON (progres, hasil, pembatalan dengan menutup koneksi); lihat `engines/whisper/README.md`. Terjemahan (v0.4) di sisi Rust (modul `translation/` + `translate`; khusus NLLB memakai worker Python `providers/translation/nllb/`); TTS, Dubbing, dan Audio Sync (v0.5) juga di sisi Rust (`tts/`, `dubbing`, `audiosync`); engine TTS nyata, bila ada, adalah worker HTTP milik operator, bukan bagian repo ini. Audio sementara diekstrak oleh FFmpeg di sisi Rust ke `storage/audio/<id>/` lalu **dihapus setelah job selesai** (hemat disk).
 
 ### Providers
-Adapter terpisah: video, TeraBox, translation, TTS.
+Adapter terpisah: video, translation, TTS. Cloud adalah modul proses terpisah `modules/genvora-cloud/` (v0.10) di balik protokol provider cloud v1; Core tidak mengenal logika layanannya.
 
 ### Shared Contracts
 `shared/contracts/openapi.yaml` adalah sumber kebenaran. Tipe TypeScript dan model Pydantic di-generate darinya mulai v0.2 (v0.1: `apps/web/src/types.ts` ditulis tangan dan mencerminkan kontrak).
@@ -245,7 +245,8 @@ GenVora-Stream/
 ├── engines/
 │   ├── whisper/         # ✅ worker transkripsi: server.py, transcriber.py, tests/
 │   └── translation, subtitle, tts, dubbing, audio-sync, media  (dokumentasi; kode v0.4/v0.5 di core/src/)
-├── providers/           # video, terabox, translation (+ worker nllb), tts (dokumentasi adapter)
+├── providers/           # video, terabox (penunjuk modul), translation (+ worker nllb), tts (dokumentasi adapter)
+├── modules/genvora-cloud/ # ✅ v0.10 modul cloud mandiri: server.py, manage.py, genvora_cloud/, tests/, PROTOCOL.md
 ├── shared/              # contracts (OpenAPI), types, utilities
 ├── database/migrations/ # SQL berversi, ditanam ke binary saat kompilasi
 ├── models/              # model AI lokal, di-ignore Git
@@ -357,8 +358,15 @@ snapshot status job diperbaiki dengan regresi. Lihat `V0.8-RELEASE-NOTES.md` dan
 
 Belum: suara TTS natural, situs/model nyata, Firefox/Safari/ponsel nyata, SBOM, rilis publik.
 
-### v0.9–v1.0
-Belum diinstruksikan. Kandidat yang tersisa: suara nyata, SBOM, dan keputusan rilis publik.
+### v0.9: Redesign UI/UX ✅ (dengan catatan)
+Lihat Status v0.9 dan `V0.9-RELEASE-NOTES.md`.
+
+### v0.10.0: GenVora-Cloud & TeraBox ✅ (modul; layanan nyata belum terverifikasi)
+Modul mandiri, protokol cloud v1, adapter Open Platform resmi yang nonaktif tanpa
+kredensial sah, impor ke Pustaka, update/rollback lokal. Lihat `V0.10-RELEASE-NOTES.md`.
+
+### v1.0
+Belum diinstruksikan. Kandidat yang tersisa: suara nyata, SBOM, akses resmi TeraBox, dan keputusan rilis publik.
 
 ## 13. Kriteria Selesai
 
@@ -454,11 +462,34 @@ Belum diinstruksikan. Kandidat yang tersisa: suara nyata, SBOM, dan keputusan ri
 - Lisensi komponen pihak ketiga (FFmpeg LGPL/GPL, model Whisper, model TTS). Lisensi kode proyek sudah MIT.
 - Batas upload default (kini 2048 MB, dapat dikonfigurasi).
 - Provider terjemahan nyata/cloud dan engine TTS nyata: setelah evaluasi biaya, kualitas, lisensi (mesin terjemahan lokal belum diuji dengan model asli; TTS baru `mock` nada sinus dan adapter `local` yang diuji stub).
-- TeraBox: tidak dikerjakan sampai ada metode akses sah dan stabil.
+- TeraBox: modul resmi ada (v0.10); kredensial aplikasi, model kepemilikan rahasia server-side untuk aplikasi lokal, dan verifikasi layanan nyata masih terbuka.
 - PostgreSQL/Redis: saat kebutuhan meningkat.
 - Ekspor video dubbing: setelah pipeline audio stabil.
 
 ---
+
+## Status v0.10
+
+GenVora-Cloud di atas `7067887`, versi aplikasi **0.10.0**, tanpa migrasi
+database dan tanpa dependensi baru. "Provider SDK" dan "Module Manager"
+umum ternyata tidak ada di repo, jadi tahap ini mendefinisikan protokol
+provider cloud v1 pertama dan pengelola minimal satu modul: worker Python
+stdlib loopback yang dijalankan operator (`scripts/cloud.sh`), mati tanpa
+`GENVORA_CLOUD_URL`, Core generik tanpa logika TeraBox, job `import_cloud`
+lewat `finalize_upload`, penyimpanan `storage/modules/genvora-cloud/`,
+update/rollback lokal, dan panel UI yang hanya tampil bermakna. Adapter
+hanya Open Platform resmi: device code, tautan `https://www.terabox.com/s/1...`
+berkode ekstraksi, satu video, unduhan sementara. Streaming langsung tidak
+diimplementasikan (`stream: false`). Rincian: `V0.10-RELEASE-NOTES.md`,
+`docs/V0.10-CHANGES.md`, `modules/genvora-cloud/README.md`; hasil pengujian
+hanya di `docs/V0.10-TEST-REPORT.md`.
+
+**Batas jujur:** belum ada kredensial Open Platform, jadi login, metadata,
+streaming, dan unduhan TeraBox nyata **belum terverifikasi** dan tidak boleh
+diklaim bekerja; bukti tahap ini mock/fixture lokal, Whisper `--fake`, dan
+E2E lama dengan modul mati. Konfigurasi lama tidak perlu diubah. Downgrade
+kode: job `import_cloud` dilewati versi lama (jenis asing tidak diubah),
+tetapi cadangan `storage/` sebelum memasang tetap dianjurkan.
 
 ## Status v0.9
 

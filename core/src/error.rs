@@ -16,6 +16,8 @@ pub enum ApiError {
     Unsupported(String),
     TooManyRequests(String),
     Disabled(String),
+    /// Modul/layanan lokal di luar Core gagal; pesan sudah aman untuk pengguna.
+    Upstream(String),
     Internal(String),
 }
 
@@ -23,7 +25,7 @@ impl ApiError {
     /// Pesan singkat yang aman ditampilkan ke pengguna (tanpa detail internal).
     pub fn user_message(&self) -> String {
         match self {
-            ApiError::BadRequest(m) | ApiError::Conflict(m) | ApiError::Precondition(m) | ApiError::Unsupported(m) | ApiError::TooManyRequests(m) | ApiError::Disabled(m) => m.clone(),
+            ApiError::BadRequest(m) | ApiError::Conflict(m) | ApiError::Precondition(m) | ApiError::Unsupported(m) | ApiError::TooManyRequests(m) | ApiError::Disabled(m) | ApiError::Upstream(m) => m.clone(),
             ApiError::TooLarge(max) => format!("File melebihi batas {} MB", max / (1024 * 1024)),
             ApiError::Unauthorized => "Perlu masuk terlebih dahulu".into(),
             ApiError::NotFound => "Data tidak ditemukan".into(),
@@ -48,6 +50,7 @@ impl IntoResponse for ApiError {
             ApiError::Unsupported(m) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media", m),
             ApiError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", m),
             ApiError::Disabled(m) => (StatusCode::NOT_IMPLEMENTED, "feature_disabled", m),
+            ApiError::Upstream(m) => (StatusCode::BAD_GATEWAY, "upstream", m),
             ApiError::Internal(detail) => {
                 // Detail hanya ke log, tidak dibocorkan ke klien.
                 tracing::error!("internal error: {detail}");

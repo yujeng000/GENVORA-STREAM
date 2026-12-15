@@ -1,7 +1,7 @@
 //! Pekerja latar belakang yang menjalankan job dari antrean.
 use crate::{
     jobs::{Job, JobKind, JobStatus},
-    importer,
+    cloud, importer,
     transcode::{self, RunError},
     dubbing, transcribe, translate,
     SharedState,
@@ -35,6 +35,7 @@ async fn run_job(st: &SharedState, job: Job) {
         JobKind::ImportUrl => importer::run(st, &job, token).await,
         JobKind::Translate => translate::run(st, &job, token).await,
         JobKind::Dub => dubbing::run(st, &job, token).await,
+        JobKind::ImportCloud => cloud::run(st, &job, token).await,
     };
     let (status, error) = match result {
         Ok(()) => (JobStatus::Succeeded, None),

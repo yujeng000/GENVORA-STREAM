@@ -511,6 +511,307 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cloud": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status modul cloud generik (v0.10): terkonfigurasi, berjalan, versi/protokol, capabilities, dan status auth modul. Modul mati adalah status normal, bukan galat. Tanpa kredensial atau token. */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CloudStatus"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloud/auth/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mulai login device code modul (QR). Kode perangkat tidak pernah keluar modul. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description QR dan interval polling */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CloudDeviceStart"];
+                    };
+                };
+                /** @description Modul atau autentikasi resminya tidak dikonfigurasi */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak berjalan atau layanan menolak */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloud/auth/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Periksa login device code yang menunggu; interval polling layanan dihormati modul. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Status auth */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CloudAuthStatus"];
+                    };
+                };
+                /** @description Modul tidak dikonfigurasi */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloud/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hapus token lokal modul (tidak diklaim mencabut token di server layanan). */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Status auth */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CloudAuthStatus"];
+                    };
+                };
+                /** @description Modul tidak dikonfigurasi */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloud/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve tautan lewat modul cloud. URL melewati gerbang SSRF Core lalu hanya diteruskan ke modul loopback; URL utuh dan kode ekstraksi tidak disimpan Core. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CloudResolveRequest"];
+                };
+            };
+            responses: {
+                /** @description Item standar tanpa URL layanan */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CloudItem"];
+                    };
+                };
+                /** @description Tautan atau kode ekstraksi tidak valid */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Belum login atau sesi kedaluwarsa */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Isi tautan tidak didukung */
+                415: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul atau kredensial resminya tidak dikonfigurasi */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak berjalan atau layanan menolak */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloud/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Impor item cloud ke Pustaka sebagai job import_cloud. Pengguna wajib menyatakan berhak mengunduh; parameter job hanya id item buram. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CloudImportRequest"];
+                };
+            };
+            responses: {
+                /** @description Job impor cloud dibuat */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Job"];
+                    };
+                };
+                /** @description Item tidak valid atau konfirmasi hak tidak diberikan */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak dikonfigurasi */
+                501: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/uploads": {
         parameters: {
             query?: never;
@@ -2250,7 +2551,7 @@ export interface components {
         /** @enum {string} */
         SourceKind: "direct" | "hls" | "unknown";
         /** @enum {string} */
-        JobKind: "prepare_playback" | "transcribe" | "import_url" | "translate" | "dub";
+        JobKind: "prepare_playback" | "transcribe" | "import_url" | "translate" | "dub" | "import_cloud";
         /**
          * @description succeeded = completed pada instruksi master; nama proyek dipertahankan demi kompatibilitas
          * @enum {string}
@@ -2600,6 +2901,67 @@ export interface components {
             stream_url: string;
             kind: components["schemas"]["SourceKind"];
             note: string | null;
+        };
+        /** @description Kemampuan nyata modul saat ini, bukan target. */
+        CloudCapabilities: {
+            provider: string;
+            display_name: string;
+            /** @enum {string} */
+            auth: "device_code" | "unavailable";
+            resolve: boolean;
+            metadata: boolean;
+            stream: boolean;
+            temp_download: boolean;
+        };
+        CloudAuthStatus: {
+            /** @enum {string} */
+            state: "unconfigured" | "unavailable" | "signed_out" | "pending" | "signed_in" | "expired";
+            /** @description Unix detik */
+            expires_at: number | null;
+            reason: string | null;
+        };
+        CloudStatus: {
+            configured: boolean;
+            available: boolean;
+            module: string | null;
+            /** @description Versi mandiri modul */
+            version: string | null;
+            protocol: number | null;
+            capabilities: components["schemas"]["CloudCapabilities"] | null;
+            auth: components["schemas"]["CloudAuthStatus"] | null;
+            reason: string | null;
+        };
+        CloudDeviceStart: {
+            /** @description Data URI gambar QR dari layanan resmi */
+            qrcode: string;
+            expires_at: number;
+            interval_secs: number;
+        };
+        CloudResolveRequest: {
+            url: string;
+            /** @description Kode ekstraksi tautan; tidak disimpan atau dicatat */
+            extraction_code?: string | null;
+        };
+        CloudImportRequest: {
+            item_id: string;
+            /** @description Harus true; pernyataan pengguna bahwa ia berhak mengunduh video ini */
+            confirm_rights: boolean;
+        };
+        CloudMetadata: {
+            title: string;
+            size_bytes: number;
+            duration_secs: number | null;
+            width: number | null;
+            height: number | null;
+            media_kind: string;
+        };
+        CloudItem: {
+            item_id: string;
+            provider: string;
+            metadata: components["schemas"]["CloudMetadata"];
+            can_stream: boolean;
+            can_download: boolean;
+            expires_at: number;
         };
         VideoStream: {
             codec: string;

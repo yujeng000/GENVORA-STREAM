@@ -1,5 +1,9 @@
 import type {
   AuthState,
+  CloudAuthStatus,
+  CloudDeviceStart,
+  CloudItem,
+  CloudStatus,
   Dubbing,
   Health,
   Job,
@@ -82,6 +86,15 @@ export const api = {
   deleteTranscript: (id: string) => request<void>(`/media/${enc(id)}/transcript`, { method: 'DELETE' }),
   transcriptUrl: (id: string, ext: 'vtt' | 'srt') => `/api/media/${enc(id)}/transcript.${ext}`,
   importSource: (url: string, confirmRights: boolean) => request<Job>('/sources/import', json('POST', { url, confirm_rights: confirmRights })),
+  /** Modul cloud generik (v0.10). Tanpa kredensial/token; kode ekstraksi hanya diteruskan sekali. */
+  cloudStatus: () => request<CloudStatus>('/cloud'),
+  cloudAuthStart: () => request<CloudDeviceStart>('/cloud/auth/start', json('POST', {})),
+  cloudAuthPoll: () => request<CloudAuthStatus>('/cloud/auth/poll', json('POST', {})),
+  cloudLogout: () => request<CloudAuthStatus>('/cloud/logout', json('POST', {})),
+  cloudResolve: (url: string, extractionCode: string) =>
+    request<CloudItem>('/cloud/resolve', json('POST', { url, extraction_code: extractionCode || null })),
+  cloudImport: (itemId: string, confirmRights: boolean) =>
+    request<Job>('/cloud/import', json('POST', { item_id: itemId, confirm_rights: confirmRights })),
   getVideoSettings: (id: string) => request<VideoSettingsResponse>(`/media/${enc(id)}/settings`),
   putVideoSettings: (id: string, o: VideoOverrides) => request<VideoSettingsResponse>(`/media/${enc(id)}/settings`, json('PUT', o)),
   translationStatus: () => request<TranslationStatus>('/translation'),

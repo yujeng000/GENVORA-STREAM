@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GenVora-Stream Core API
-  version: 0.8.0
+  version: 0.10.0
   description: >
     Sumber kebenaran kontrak antara web (TypeScript), core (Rust) dan, mulai v0.3, engine AI (Python).
     Tipe TypeScript di-generate dengan `npm run gen:api` (apps/web). Test `openapi_documents_every_route`
@@ -85,6 +85,49 @@ paths:
         '202': { description: Job impor dibuat (atau job aktif untuk URL yang sama dikembalikan); media_id terisi setelah selesai, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
         '400': { description: URL tidak valid/diblokir, atau konfirmasi hak tidak diberikan }
         '501': { description: Fitur tidak diaktifkan }
+  /api/cloud:
+    get:
+      summary: "Status modul cloud generik (v0.10): terkonfigurasi, berjalan, versi/protokol, capabilities, dan status auth modul. Modul mati adalah status normal, bukan galat. Tanpa kredensial atau token."
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/CloudStatus' } } } }
+  /api/cloud/auth/start:
+    post:
+      summary: Mulai login device code modul (QR). Kode perangkat tidak pernah keluar modul.
+      responses:
+        '200': { description: QR dan interval polling, content: { application/json: { schema: { $ref: '#/components/schemas/CloudDeviceStart' } } } }
+        '501': { description: Modul atau autentikasi resminya tidak dikonfigurasi }
+        '502': { description: Modul tidak berjalan atau layanan menolak }
+  /api/cloud/auth/poll:
+    post:
+      summary: Periksa login device code yang menunggu; interval polling layanan dihormati modul.
+      responses:
+        '200': { description: Status auth, content: { application/json: { schema: { $ref: '#/components/schemas/CloudAuthStatus' } } } }
+        '501': { description: Modul tidak dikonfigurasi }
+  /api/cloud/logout:
+    post:
+      summary: Hapus token lokal modul (tidak diklaim mencabut token di server layanan).
+      responses:
+        '200': { description: Status auth, content: { application/json: { schema: { $ref: '#/components/schemas/CloudAuthStatus' } } } }
+        '501': { description: Modul tidak dikonfigurasi }
+  /api/cloud/resolve:
+    post:
+      summary: "Resolve tautan lewat modul cloud. URL melewati gerbang SSRF Core lalu hanya diteruskan ke modul loopback; URL utuh dan kode ekstraksi tidak disimpan Core."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CloudResolveRequest' } } } }
+      responses:
+        '200': { description: Item standar tanpa URL layanan, content: { application/json: { schema: { $ref: '#/components/schemas/CloudItem' } } } }
+        '400': { description: Tautan atau kode ekstraksi tidak valid }
+        '409': { description: Belum login atau sesi kedaluwarsa }
+        '415': { description: Isi tautan tidak didukung }
+        '501': { description: Modul atau kredensial resminya tidak dikonfigurasi }
+        '502': { description: Modul tidak berjalan atau layanan menolak }
+  /api/cloud/import:
+    post:
+      summary: Impor item cloud ke Pustaka sebagai job import_cloud. Pengguna wajib menyatakan berhak mengunduh; parameter job hanya id item buram.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CloudImportRequest' } } } }
+      responses:
+        '202': { description: Job impor cloud dibuat, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '400': { description: Item tidak valid atau konfirmasi hak tidak diberikan }
+        '501': { description: Modul tidak dikonfigurasi }
   /api/uploads:
     post:
       summary: Unggah video multipart (field "file"). UI memakai tus; ini untuk file kecil dan curl.
@@ -351,7 +394,7 @@ components:
     SubtitleMode: { type: string, enum: [off, original, translated, both] }
     PlaybackMode: { type: string, enum: [original, subtitled, dubbed] }
     SourceKind: { type: string, enum: [direct, hls, unknown] }
-    JobKind: { type: string, enum: [prepare_playback, transcribe, import_url, translate, dub] }
+    JobKind: { type: string, enum: [prepare_playback, transcribe, import_url, translate, dub, import_cloud] }
     JobStatus: { type: string, enum: [queued, running, succeeded, failed, cancelled], description: 'succeeded = completed pada instruksi master; nama proyek dipertahankan demi kompatibilitas' }
     ProcessingOptions:
       type: object
@@ -667,6 +710,76 @@ components:
         stream_url: { type: string }
         kind: { $ref: '#/components/schemas/SourceKind' }
         note: { type: [string, 'null'] }
+    CloudCapabilities:
+      type: object
+      description: Kemampuan nyata modul saat ini, bukan target.
+      required: [provider, display_name, auth, resolve, metadata, stream, temp_download]
+      properties:
+        provider: { type: string }
+        display_name: { type: string }
+        auth: { type: string, enum: [device_code, unavailable] }
+        resolve: { type: boolean }
+        metadata: { type: boolean }
+        stream: { type: boolean }
+        temp_download: { type: boolean }
+    CloudAuthStatus:
+      type: object
+      required: [state, expires_at, reason]
+      properties:
+        state: { type: string, enum: [unconfigured, unavailable, signed_out, pending, signed_in, expired] }
+        expires_at: { type: [integer, 'null'], description: Unix detik }
+        reason: { type: [string, 'null'] }
+    CloudStatus:
+      type: object
+      required: [configured, available, module, version, protocol, capabilities, auth, reason]
+      properties:
+        configured: { type: boolean }
+        available: { type: boolean }
+        module: { type: [string, 'null'] }
+        version: { type: [string, 'null'], description: Versi mandiri modul }
+        protocol: { type: [integer, 'null'] }
+        capabilities: { oneOf: [{ $ref: '#/components/schemas/CloudCapabilities' }, { type: 'null' }] }
+        auth: { oneOf: [{ $ref: '#/components/schemas/CloudAuthStatus' }, { type: 'null' }] }
+        reason: { type: [string, 'null'] }
+    CloudDeviceStart:
+      type: object
+      required: [qrcode, expires_at, interval_secs]
+      properties:
+        qrcode: { type: string, description: Data URI gambar QR dari layanan resmi }
+        expires_at: { type: integer }
+        interval_secs: { type: integer }
+    CloudResolveRequest:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string }
+        extraction_code: { type: [string, 'null'], description: Kode ekstraksi tautan; tidak disimpan atau dicatat }
+    CloudImportRequest:
+      type: object
+      required: [item_id, confirm_rights]
+      properties:
+        item_id: { type: string }
+        confirm_rights: { type: boolean, description: Harus true; pernyataan pengguna bahwa ia berhak mengunduh video ini }
+    CloudMetadata:
+      type: object
+      required: [title, size_bytes, duration_secs, width, height, media_kind]
+      properties:
+        title: { type: string }
+        size_bytes: { type: integer }
+        duration_secs: { type: [integer, 'null'] }
+        width: { type: [integer, 'null'] }
+        height: { type: [integer, 'null'] }
+        media_kind: { type: string }
+    CloudItem:
+      type: object
+      required: [item_id, provider, metadata, can_stream, can_download, expires_at]
+      properties:
+        item_id: { type: string }
+        provider: { type: string }
+        metadata: { $ref: '#/components/schemas/CloudMetadata' }
+        can_stream: { type: boolean }
+        can_download: { type: boolean }
+        expires_at: { type: integer }
     VideoStream:
       type: object
       required: [codec, width, height, fps]

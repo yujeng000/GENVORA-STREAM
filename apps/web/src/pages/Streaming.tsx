@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
+import { CloudPanel } from '../components/CloudPanel';
 import { ImportStatus } from '../components/ImportStatus';
 import { Player } from '../components/Player';
 import { TrackLanes } from '../components/TrackLanes';
@@ -191,7 +192,12 @@ export function Streaming() {
         {importJob && <ImportStatus jobId={importJob} />}
       </section>
 
-      <p className="muted note">DRM dan login tidak dilewati. TeraBox belum didukung (bergantung pada metode akses yang sah).</p>
+      <CloudPanel />
+
+      <p className="muted note">
+        DRM dan login tidak dilewati. Modul TeraBox resmi ada, tetapi mati secara default dan belum terverifikasi nyata tanpa kredensial sah dari
+        TeraBox.
+      </p>
     </>
   );
 }

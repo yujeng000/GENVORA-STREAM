@@ -10,6 +10,7 @@ export const JOB_ICON: Record<JobKind, IconName> = {
   import_url: 'download',
   translate: 'translate',
   dub: 'dub',
+  import_cloud: 'download',
 };
 
 interface OrbProps {

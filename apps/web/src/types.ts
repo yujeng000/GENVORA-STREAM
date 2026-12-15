@@ -44,6 +44,10 @@ export type ProvidersResponse = S['ProvidersResponse'];
 export type ProviderAttempt = S['ProviderAttempt'];
 export type JobPage = S['JobPage'];
 export type JobCounts = S['JobCounts'];
+export type CloudStatus = S['CloudStatus'];
+export type CloudAuthStatus = S['CloudAuthStatus'];
+export type CloudDeviceStart = S['CloudDeviceStart'];
+export type CloudItem = S['CloudItem'];
 
 /** Dapat diputar browser: file asli kompatibel, atau salinan hasil konversi sudah siap. */
 export const isPlayable = (m: MediaRecord): boolean => m.browser_playable || m.playback_file !== null;

@@ -102,6 +102,15 @@ impl Storage {
     pub fn audio_root(&self) -> PathBuf {
         self.root.join("audio")
     }
+    /// Data modul cloud (v0.10): di bawah storage agar cadangan satu kesatuan
+    /// dan berkas sementara satu filesystem dengan Pustaka. Core tidak
+    /// membersihkannya; isinya milik modul.
+    pub fn cloud_data_root(&self) -> PathBuf {
+        self.root.join("modules").join("genvora-cloud").join("data")
+    }
+    pub fn cloud_tmp_root(&self) -> PathBuf {
+        self.cloud_data_root().join("tmp")
+    }
     pub fn subtitle_dir(&self, id: Uuid) -> PathBuf {
         self.root.join("subtitles").join(id.to_string())
     }

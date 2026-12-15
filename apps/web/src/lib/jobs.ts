@@ -60,6 +60,7 @@ export const KIND_LABEL: Record<JobKind, string> = {
   import_url: 'Impor dari tautan',
   translate: 'Terjemahan',
   dub: 'Dubbing',
+  import_cloud: 'Impor dari cloud',
 };
 
 /** Nama host dari URL (untuk ditampilkan); kosong bila tidak valid. */
@@ -77,7 +78,7 @@ export const importUrlOf = (job: Job): string => (typeof job.params?.url === 'st
 
 export function progressLabel(job: Job): string {
   const verb =
-    job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'import_url' ? 'Mengunduh' : job.kind === 'translate' ? 'Menerjemahkan' : job.kind === 'dub' ? 'Mendubbing' : 'Mengonversi';
+    job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'import_url' || job.kind === 'import_cloud' ? 'Mengunduh' : job.kind === 'translate' ? 'Menerjemahkan' : job.kind === 'dub' ? 'Mendubbing' : 'Mengonversi';
   switch (job.status) {
     case 'queued':
       return 'Menunggu antrean';

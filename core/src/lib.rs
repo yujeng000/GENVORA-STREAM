@@ -2,6 +2,7 @@
 pub mod api;
 pub mod audiosync;
 pub mod auth;
+pub mod cloud;
 pub mod config;
 pub mod db;
 pub mod dubbing;
@@ -55,6 +56,8 @@ pub struct AppState {
     pub tts: Option<tts::TtsEngine>,
     /// id upload tus yang sedang menerima PATCH (mencegah dua PATCH bersamaan).
     pub tus_busy: Mutex<HashSet<Uuid>>,
+    /// Klien modul cloud generik (None bila GENVORA_CLOUD_URL tidak diset).
+    pub cloud: Option<cloud::CloudClient>,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -142,6 +145,9 @@ pub async fn build_app_with_engines(
         engine.check_voice(engine.default_voice()).map_err(std::io::Error::other)?;
     }
     let engine = config.engine_url.as_deref().map(engine::EngineClient::from_url).transpose().map_err(std::io::Error::other)?;
+    let cloud = config.cloud_url.as_deref()
+        .map(|u| cloud::CloudClient::from_url(u, config.cloud_token.clone()))
+        .transpose().map_err(std::io::Error::other)?;
     let relay = relay::Relay::new(config.allow_private_urls).map_err(std::io::Error::other)?;
     let state: SharedState = Arc::new(AppState {
         config,
@@ -158,6 +164,7 @@ pub async fn build_app_with_engines(
         translation,
         tts,
         tus_busy: Mutex::new(HashSet::new()),
+        cloud,
     });
     worker::spawn_workers(state.clone());
     Ok(api::router(state))

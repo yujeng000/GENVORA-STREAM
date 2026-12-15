@@ -1,0 +1,455 @@
+//! Klien modul cloud generik (protokol provider cloud v1, v0.10.0).
+//!
+//! Core tidak mengenal logika layanan apa pun di sini: tidak ada domain,
+//! format tautan, autentikasi, atau adapter TeraBox. Yang dikenal Core hanya
+//! URL modul loopback, protokol v1 (lihat `modules/genvora-cloud/PROTOCOL.md`),
+//! item/operasi buram, dan metadata standar. Modul dijalankan operator dan
+//! mati secara default; crash-nya adalah status tidak tersedia, bukan
+//! kegagalan Core. Hasil modul tidak dipercaya: path dikurung, ukuran dibaca
+//! dari filesystem, isi divalidasi FFprobe lewat `finalize_upload` yang sama
+//! dengan upload.
+use crate::{
+    config::Secret,
+    error::ApiError,
+    jobs::{Job, JobKind},
+    media, providers,
+    transcode::RunError,
+    translation::http::parse_base_url_var,
+    upload::{finalize_upload, sanitize_display_name},
+    url_guard, SharedState,
+};
+use axum::{extract::State, http::StatusCode, Json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{path::{Component, Path, PathBuf}, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Take},
+    net::TcpStream,
+    time::timeout,
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+pub const SUPPORTED_PROTOCOL: u32 = 1;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
+const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+/// Batas diam antar baris NDJSON unduhan; modul mengirim progres per potongan.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_RESPONSE: u64 = 1024 * 1024;
+/// NDJSON unduhan mengirim satu baris progres per potongan 256 KB modul,
+/// jadi batas JSON 1 MB akan memotong unduhan besar yang sah (mis. batas
+/// upload yang dinaikkan operator). 64 MB seperti mesin Whisper: tetap
+/// berbatas, jauh di atas progres berkas yang masuk akal.
+const MAX_DOWNLOAD_STREAM: u64 = 64 * 1024 * 1024;
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct CloudHealth {
+    pub status: String,
+    pub module: String,
+    pub version: String,
+    pub protocol: u32,
+    pub data_root: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct CloudCapabilities {
+    pub provider: String,
+    pub display_name: String,
+    pub auth: String,
+    pub resolve: bool,
+    pub metadata: bool,
+    pub stream: bool,
+    pub temp_download: bool,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct CloudAuthStatus {
+    pub state: String,
+    pub expires_at: Option<u64>,
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct CloudDeviceStart {
+    pub qrcode: String,
+    pub expires_at: u64,
+    pub interval_secs: u64,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct CloudMetadata {
+    pub title: String,
+    pub size_bytes: u64,
+    pub duration_secs: Option<u64>,
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+    pub media_kind: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct CloudItem {
+    pub item_id: String,
+    pub provider: String,
+    pub metadata: CloudMetadata,
+    pub can_stream: bool,
+    pub can_download: bool,
+    pub expires_at: u64,
+}
+
+/// Error terstruktur dari modul, sudah dibersihkan dari token/URL.
+#[derive(Debug)]
+pub struct ModuleError {
+    pub code: String,
+    pub message: String,
+}
+
+impl ModuleError {
+    fn unavailable(message: &str) -> Self {
+        Self { code: "unavailable".into(), message: message.into() }
+    }
+    fn into_api(self) -> ApiError {
+        match self.code.as_str() {
+            "invalid_link" | "invalid_request" | "extraction_code_invalid" | "too_large" => ApiError::BadRequest(self.message),
+            "unsupported" => ApiError::Unsupported(self.message),
+            "auth_unavailable" => ApiError::Disabled(self.message),
+            "auth_required" | "auth_expired" | "not_found_or_expired" | "cancelled" => ApiError::Conflict(self.message),
+            "busy" => ApiError::TooManyRequests(self.message),
+            _ => ApiError::Upstream(self.message),
+        }
+    }
+}
+
+type Reader = BufReader<Take<TcpStream>>;
+
+#[derive(Clone)]
+pub struct CloudClient {
+    addr: String,
+    token: Option<Secret>,
+}
+
+impl std::fmt::Debug for CloudClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudClient").field("addr", &self.addr).finish_non_exhaustive()
+    }
+}
+
+impl CloudClient {
+    /// Hanya loopback, tanpa opsi remote: modul dapat memegang kredensial.
+    pub fn from_url(url: &str, token: Option<Secret>) -> Result<Self, String> {
+        let (addr, loopback) = parse_base_url_var(url, "GENVORA_CLOUD_URL")?;
+        if !loopback {
+            return Err("GENVORA_CLOUD_URL harus mengarah ke localhost/loopback (modul cloud tidak boleh terbuka di jaringan)".into());
+        }
+        Ok(Self { addr, token })
+    }
+
+    async fn send(&self, method: &str, path: &str, body: &[u8], limit: u64) -> Result<(u16, Reader), ModuleError> {
+        let mut stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr))
+            .await
+            .map_err(|_| ModuleError::unavailable("Modul cloud tidak merespons (timeout koneksi)."))?
+            .map_err(|_| ModuleError::unavailable("Modul cloud tidak berjalan. Jalankan ./scripts/cloud.sh"))?;
+        let auth = self.token.as_ref().map(|t| format!("Authorization: Bearer {}\r\n", t.expose())).unwrap_or_default();
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\n{auth}Content-Length: {}\r\n\r\n",
+            self.addr,
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.map_err(|_| ModuleError::unavailable("Koneksi ke modul cloud terputus."))?;
+        stream.write_all(body).await.map_err(|_| ModuleError::unavailable("Koneksi ke modul cloud terputus."))?;
+        let mut reader = BufReader::new(stream.take(limit));
+        let mut line = String::new();
+        reader.read_line(&mut line).await.map_err(|_| ModuleError::unavailable("Respons modul cloud tidak valid."))?;
+        let status: u16 = line.split_whitespace().nth(1).and_then(|s| s.parse().ok())
+            .ok_or_else(|| ModuleError::unavailable("Respons modul cloud tidak valid."))?;
+        for _ in 0..64 {
+            line.clear();
+            let n = reader.read_line(&mut line).await.map_err(|_| ModuleError::unavailable("Respons modul cloud tidak valid."))?;
+            if n == 0 || line == "\r\n" || line == "\n" {
+                return Ok((status, reader));
+            }
+            if line.to_ascii_lowercase().starts_with("transfer-encoding") && line.to_ascii_lowercase().contains("chunked") {
+                return Err(ModuleError::unavailable("Modul cloud memakai chunked encoding yang tidak didukung."));
+            }
+        }
+        Err(ModuleError::unavailable("Header respons modul cloud terlalu banyak."))
+    }
+
+    fn error_from(&self, value: &serde_json::Value, status: u16) -> ModuleError {
+        let code = value["error"]["code"].as_str().filter(|c| c.len() <= 40 && c.chars().all(|x| x.is_ascii_lowercase() || x == '_'));
+        let message = value["error"]["message"].as_str().unwrap_or("");
+        let message = providers::scrub(message, self.token.as_ref(), &[]);
+        ModuleError {
+            code: code.unwrap_or("unavailable").to_string(),
+            message: if message.is_empty() { format!("Modul cloud menolak permintaan ({status}).") } else { message },
+        }
+    }
+
+    async fn call<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<serde_json::Value>) -> Result<T, ModuleError> {
+        let bytes = body.map(|b| b.to_string().into_bytes()).unwrap_or_default();
+        let work = async {
+            let (status, mut reader) = self.send(method, path, &bytes, MAX_RESPONSE).await?;
+            let mut text = String::new();
+            reader.read_to_string(&mut text).await.map_err(|_| ModuleError::unavailable("Respons modul cloud tidak valid."))?;
+            let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| ModuleError::unavailable("Respons modul cloud tidak valid."))?;
+            if status != 200 {
+                return Err(self.error_from(&value, status));
+            }
+            serde_json::from_value(value).map_err(|_| ModuleError::unavailable("Respons modul cloud tidak sesuai protokol v1."))
+        };
+        timeout(CALL_TIMEOUT, work).await.map_err(|_| ModuleError { code: "timeout".into(), message: "Modul cloud tidak merespons (timeout).".into() })?
+    }
+
+    pub async fn health(&self) -> Option<CloudHealth> {
+        timeout(HEALTH_TIMEOUT, self.call("GET", "/health", None)).await.ok()?.ok()
+    }
+
+    /// Health yang boleh dipakai: protokol didukung dan data-root cocok.
+    async fn verified_health(&self, st: &SharedState) -> Result<CloudHealth, ModuleError> {
+        let health = self.health().await.ok_or_else(|| ModuleError::unavailable("Modul cloud tidak berjalan. Jalankan ./scripts/cloud.sh"))?;
+        if health.protocol != SUPPORTED_PROTOCOL {
+            return Err(ModuleError::unavailable("Protokol modul cloud tidak didukung Core ini. Perbarui modul atau Core."));
+        }
+        if !crate::same_path(&health.data_root, &st.storage.cloud_data_root()) {
+            return Err(ModuleError::unavailable("Folder data modul cloud berbeda dengan backend (samakan GENVORA_STORAGE_DIR)."));
+        }
+        Ok(health)
+    }
+}
+
+fn client(st: &SharedState) -> Result<&CloudClient, ApiError> {
+    st.cloud.as_ref().ok_or_else(|| ApiError::Disabled("Modul cloud tidak dikonfigurasi (set GENVORA_CLOUD_URL lalu jalankan ./scripts/cloud.sh).".into()))
+}
+
+fn valid_item_id(id: &str) -> bool {
+    (8..=80).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+// ---------- handler API generik (di balik auth aplikasi yang sudah ada) ----------
+
+pub async fn status(State(st): State<SharedState>) -> Json<serde_json::Value> {
+    let Some(c) = &st.cloud else {
+        return Json(json!({ "configured": false, "available": false, "module": null, "version": null,
+            "protocol": null, "capabilities": null, "auth": null,
+            "reason": "GENVORA_CLOUD_URL tidak diset" }));
+    };
+    match c.verified_health(&st).await {
+        Err(e) => Json(json!({ "configured": true, "available": false, "module": null, "version": null,
+            "protocol": null, "capabilities": null, "auth": null, "reason": e.message })),
+        Ok(h) => {
+            let capabilities: Option<CloudCapabilities> = c.call("GET", "/v1/capabilities", None).await.ok();
+            let auth: Option<CloudAuthStatus> = c.call("GET", "/v1/auth/status", None).await.ok();
+            let available = capabilities.is_some() && auth.is_some();
+            Json(json!({ "configured": true, "available": available, "module": h.module, "version": h.version,
+                "protocol": h.protocol, "capabilities": capabilities, "auth": auth,
+                "reason": if available { None } else { Some("Modul cloud tidak menjawab protokol v1 dengan lengkap.") } }))
+        }
+    }
+}
+
+pub async fn auth_start(State(st): State<SharedState>) -> Result<Json<CloudDeviceStart>, ApiError> {
+    let c = client(&st)?;
+    c.verified_health(&st).await.map_err(ModuleError::into_api)?;
+    Ok(Json(c.call("POST", "/v1/auth/device/start", Some(json!({}))).await.map_err(ModuleError::into_api)?))
+}
+
+pub async fn auth_poll(State(st): State<SharedState>) -> Result<Json<CloudAuthStatus>, ApiError> {
+    let c = client(&st)?;
+    c.verified_health(&st).await.map_err(ModuleError::into_api)?;
+    Ok(Json(c.call("POST", "/v1/auth/device/poll", Some(json!({}))).await.map_err(ModuleError::into_api)?))
+}
+
+pub async fn logout(State(st): State<SharedState>) -> Result<Json<CloudAuthStatus>, ApiError> {
+    let c = client(&st)?;
+    c.verified_health(&st).await.map_err(ModuleError::into_api)?;
+    Ok(Json(c.call("POST", "/v1/auth/logout", Some(json!({}))).await.map_err(ModuleError::into_api)?))
+}
+
+#[derive(Deserialize)]
+pub struct ResolveReq {
+    url: String,
+    #[serde(default)]
+    extraction_code: Option<String>,
+}
+
+pub async fn resolve(State(st): State<SharedState>, Json(req): Json<ResolveReq>) -> Result<Json<CloudItem>, ApiError> {
+    let c = client(&st)?;
+    c.verified_health(&st).await.map_err(ModuleError::into_api)?;
+    // Gerbang SSRF yang sudah ada lebih dulu; URL utuh hanya diteruskan ke
+    // modul loopback pada permintaan ini, tidak disimpan Core di mana pun.
+    let checked = url_guard::check(&req.url, st.config.allow_private_urls).await
+        .map_err(|e| ApiError::BadRequest(e.message().to_string()))?;
+    let item: CloudItem = c
+        .call("POST", "/v1/resolve", Some(json!({ "url": checked.normalized, "extraction_code": req.extraction_code })))
+        .await
+        .map_err(ModuleError::into_api)?;
+    if !valid_item_id(&item.item_id) {
+        return Err(ApiError::Upstream("Modul cloud mengembalikan item yang tidak valid.".into()));
+    }
+    Ok(Json(item))
+}
+
+#[derive(Deserialize)]
+pub struct ImportReq {
+    item_id: String,
+    /// Pernyataan pengguna bahwa ia berhak mengunduh video ini. Wajib true.
+    #[serde(default)]
+    confirm_rights: bool,
+}
+
+pub async fn import(State(st): State<SharedState>, Json(req): Json<ImportReq>) -> Result<(StatusCode, Json<Job>), ApiError> {
+    client(&st)?;
+    if !req.confirm_rights {
+        return Err(ApiError::BadRequest("Konfirmasi diperlukan: Anda harus berhak mengunduh video ini (milik sendiri, berlisensi bebas, atau diizinkan pemiliknya).".into()));
+    }
+    if !valid_item_id(&req.item_id) {
+        return Err(ApiError::BadRequest("Item tidak valid. Resolve tautannya lagi.".into()));
+    }
+    // Parameter job hanya id item buram: URL dan kode ekstraksi tidak ke DB.
+    let job = st.jobs.enqueue_with(JobKind::ImportCloud, None, Some(json!({ "item_id": req.item_id }))).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+// ---------- job unduhan sementara ----------
+
+#[derive(Deserialize)]
+struct DownloadResult {
+    relative_path: String,
+    display_name: String,
+}
+
+/// Kurung `relative_path` modul di dalam tmp-nya sesudah canonicalize.
+fn confined_tmp_file(tmp_root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let rel = Path::new(relative);
+    if relative.is_empty() || rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err("Modul cloud mengembalikan path berkas yang tidak valid.".into());
+    }
+    let root = std::fs::canonicalize(tmp_root).map_err(|_| "Folder sementara modul cloud tidak ditemukan.".to_string())?;
+    let target = std::fs::canonicalize(root.join(rel)).map_err(|_| "Berkas hasil modul cloud tidak ditemukan.".to_string())?;
+    if !target.starts_with(&root) || target == root {
+        return Err("Berkas hasil modul cloud berada di luar folder sementaranya.".into());
+    }
+    Ok(target)
+}
+
+pub async fn run(st: &SharedState, job: &Job, cancel: CancellationToken) -> Result<(), RunError> {
+    let fail = |m: String| RunError::Failed(m);
+    let item_id = job.params.as_ref().and_then(|p| p["item_id"].as_str()).filter(|id| valid_item_id(id))
+        .ok_or_else(|| fail("Job cloud tanpa item yang valid".into()))?.to_string();
+    let Some(c) = &st.cloud else {
+        return Err(fail("Modul cloud tidak dikonfigurasi (GENVORA_CLOUD_URL).".into()));
+    };
+    c.verified_health(st).await.map_err(|e| fail(e.message))?;
+    let result = download(st, c, job, &item_id, &cancel).await?;
+    let path = confined_tmp_file(&st.storage.cloud_tmp_root(), &result.relative_path).map_err(fail)?;
+    let finish = async {
+        let meta = tokio::fs::metadata(&path).await.map_err(|_| "Berkas hasil modul cloud tidak ditemukan.".to_string())?;
+        if !meta.is_file() {
+            return Err("Hasil modul cloud bukan berkas.".to_string());
+        }
+        // Ukuran nyata dari filesystem, bukan klaim modul.
+        if meta.len() == 0 || meta.len() > st.config.max_upload_bytes {
+            return Err("Berkas cloud kosong atau melebihi batas ukuran GenVora.".to_string());
+        }
+        let info = media::probe(&path).await?;
+        if let Some(secs) = info.duration_secs {
+            if secs > (st.config.import_max_minutes * 60) as f64 {
+                return Err(format!("Video lebih panjang dari batas impor {} menit.", st.config.import_max_minutes));
+            }
+        }
+        let id = Uuid::new_v4();
+        let rec = finalize_upload(st, &path, meta.len(), sanitize_display_name(&result.display_name), id).await
+            .map_err(|e| e.user_message())?;
+        // source_url sengaja kosong: tautan sensitif tidak disimpan.
+        let _ = st.jobs.set_media(job.id, rec.id).await;
+        Ok::<(), String>(())
+    };
+    match finish.await {
+        Ok(()) => Ok(()),
+        Err(message) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            Err(fail(message))
+        }
+    }
+}
+
+async fn download(st: &SharedState, c: &CloudClient, job: &Job, item_id: &str, cancel: &CancellationToken) -> Result<DownloadResult, RunError> {
+    let body = json!({ "operation_id": job.id.to_string(), "max_bytes": st.config.max_upload_bytes }).to_string();
+    let path = format!("/v1/items/{item_id}/download");
+    let (status, mut reader) = tokio::select! {
+        _ = cancel.cancelled() => return Err(RunError::Cancelled),
+        r = c.send("POST", &path, body.as_bytes(), MAX_DOWNLOAD_STREAM) =>
+            r.map_err(|e| RunError::Failed(e.message))?,
+    };
+    if status != 200 {
+        let mut text = String::new();
+        let _ = reader.read_to_string(&mut text).await;
+        let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+        return Err(RunError::Failed(c.error_from(&value, status).message));
+    }
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = tokio::select! {
+            _ = cancel.cancelled() => {
+                drop(reader); // menutup koneksi NDJSON = membatalkan di modul
+                let _: Result<serde_json::Value, _> =
+                    c.call("POST", &format!("/v1/operations/{}/cancel", job.id), Some(json!({}))).await;
+                return Err(RunError::Cancelled);
+            }
+            r = timeout(IDLE_TIMEOUT, reader.read_line(&mut line)) => match r {
+                Err(_) => return Err(RunError::Failed("Modul cloud tidak merespons (timeout unduhan).".into())),
+                Ok(Err(_)) => return Err(RunError::Failed("Koneksi ke modul cloud terputus di tengah unduhan.".into())),
+                Ok(Ok(n)) => n,
+            },
+        };
+        if n == 0 {
+            return Err(RunError::Failed("Modul cloud berhenti sebelum unduhan selesai.".into()));
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else { continue };
+        match value["type"].as_str() {
+            Some("progress") => {
+                if let Some(p) = value["value"].as_f64() {
+                    st.jobs.set_progress(job.id, p.clamp(0.0, 0.99)).await;
+                }
+            }
+            Some("result") => {
+                return serde_json::from_value(value["data"].clone())
+                    .map_err(|_| RunError::Failed("Hasil modul cloud tidak sesuai protokol v1.".into()));
+            }
+            Some("error") => {
+                let e = c.error_from(&value, 502);
+                return Err(if e.code == "cancelled" { RunError::Cancelled } else { RunError::Failed(e.message) });
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_loopback_modules_are_accepted() {
+        assert!(CloudClient::from_url("http://127.0.0.1:8780", None).is_ok());
+        assert!(CloudClient::from_url("http://localhost:8780", None).is_ok());
+        for bad in ["http://192.168.1.5:8780", "https://127.0.0.1:8780", "http://127.0.0.1", "http://127.0.0.1:8780/x"] {
+            assert!(CloudClient::from_url(bad, None).is_err(), "harus ditolak: {bad}");
+        }
+    }
+
+    #[test]
+    fn module_paths_stay_inside_tmp() {
+        let dir = std::env::temp_dir().join(format!("genvora-cloud-test-{}", Uuid::new_v4()));
+        let tmp = dir.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("a.part"), b"x").unwrap();
+        std::fs::write(dir.join("rahasia"), b"x").unwrap();
+        assert!(confined_tmp_file(&tmp, "a.part").is_ok());
+        for bad in ["../rahasia", "/etc/passwd", "", "a/../../rahasia", "./a.part"] {
+            assert!(confined_tmp_file(&tmp, bad).is_err(), "harus ditolak: {bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

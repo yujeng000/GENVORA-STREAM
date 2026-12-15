@@ -76,8 +76,10 @@ export function jobSubject(job: Job, media: MediaRecord[] | null): string {
   const rec = job.media_id ? media?.find((m) => m.id === job.media_id) : undefined;
   if (rec) return rec.display_name;
   if (job.kind === 'import_url' && !job.media_id) return hostOf(importUrlOf(job)) || 'Tautan';
+  if (job.kind === 'import_cloud' && !job.media_id) return 'Cloud';
   if (media === null) return 'Memuat media…';
   if (job.kind === 'import_url') return hostOf(importUrlOf(job)) || 'Tautan';
+  if (job.kind === 'import_cloud') return 'Cloud';
   return 'Media dihapus';
 }
 
