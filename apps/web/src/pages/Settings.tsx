@@ -26,14 +26,6 @@ export function Settings() {
           </div>
           <Switch label="Terjemahan" checked={options.translation_enabled} onChange={(v) => update({ translation_enabled: v })} />
         </div>
-
-        <div className="field">
-          <div>
-            <strong>Dubbing AI</strong>
-            <p className="muted">{transOff ? 'Tidak tersedia selama terjemahan mati.' : 'Izinkan pembuatan dubbing dari hasil terjemahan. Saat menonton, audio asli tetap bisa dipilih.'}</p>
-          </div>
-          <Switch label="Dubbing AI" disabled={transOff} checked={options.dubbing_enabled && !transOff} onChange={(v) => update({ dubbing_enabled: v })} />
-        </div>
       </section>
 
       <section className="block form-grid" aria-label="Bahasa dan subtitle" aria-busy={!loaded}>
@@ -94,7 +86,7 @@ export function Settings() {
       </section>
 
       <section className="block" aria-label="Provider">
-        <h2>Provider terjemahan dan TTS</h2>
+        <h2>Provider terjemahan</h2>
         <p className="muted">
           Rantai provider, cadangan, dan kuncinya diatur di berkas <code>.env</code> backend, bukan di sini. Kesehatan dan riwayat percobaannya bisa dilihat di{' '}
           <Link to="/providers">halaman Provider</Link>.

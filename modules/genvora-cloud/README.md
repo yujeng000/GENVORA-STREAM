@@ -179,7 +179,7 @@ dikonfirmasi kepada TeraBox saat mengajukan akses.
   `/openapi/api/shorturlinfo`, dan `/openapi/share/mediameta` pada
   `api_domain` dari `/oauth/tokeninfo`; tepat satu berkas video per tautan.
 - Unduhan sementara lewat `/openapi/share/download` ke Pustaka (FFmpeg,
-  Whisper, terjemahan, dan dubbing yang sudah ada lalu berlaku), dengan
+  Whisper, dan terjemahan yang sudah ada lalu berlaku), dengan
   batas ukuran, timeout, pembatalan, dan pembersihan.
 - Penyimpanan terpisah, log modul tanpa rahasia, versioning mandiri, dan
   update/rollback lokal teruji (di bawah).

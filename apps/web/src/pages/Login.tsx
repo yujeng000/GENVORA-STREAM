@@ -30,7 +30,7 @@ export function Login() {
         <h1>
           GenVora-<em>Stream</em>
         </h1>
-        <p className="brand-tagline">AI Video • Translate • Dubbing</p>
+        <p className="brand-tagline">AI Video • Transcribe • Translate</p>
         <p className="muted">Masukkan kata sandi untuk melanjutkan.</p>
         <label htmlFor="pw">Kata sandi</label>
         <input id="pw" type="password" autoComplete="current-password" autoFocus required value={password} onChange={(e) => setPassword(e.target.value)} />

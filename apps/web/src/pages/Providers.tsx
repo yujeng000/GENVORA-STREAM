@@ -10,13 +10,10 @@ import {
   isMockChain,
   languagesLabel,
   sortedChain,
-  voicesLabel,
   type ChainNode,
 } from '../lib/providers';
 import { api } from '../services/api';
-import type { JobStatus, ProviderAttempt, ProviderKind, ProvidersResponse, TranslationProviderInfo, TranslationStatus, TtsProviderInfo, TtsStatus } from '../types';
-
-export type CapabilityFilter = ProviderAttempt['capability'] | '';
+import type { JobStatus, ProviderAttempt, ProviderKind, ProvidersResponse, TranslationProviderInfo, TranslationStatus } from '../types';
 
 const JOB_ORDER: JobStatus[] = ['running', 'queued', 'succeeded', 'failed', 'cancelled'];
 
@@ -62,10 +59,9 @@ function ChainSection(props: {
   mockText: ReactNode;
   remoteText: string;
   unconfigured: ReactNode;
-  extra?: ReactNode;
   children: ReactNode;
 }) {
-  const { title, configured, reason, retries, mock, remote, mockText, remoteText, unconfigured, extra, children } = props;
+  const { title, configured, reason, retries, mock, remote, mockText, remoteText, unconfigured, children } = props;
   return (
     <section className="block" aria-label={title}>
       <h2>{title}</h2>
@@ -78,7 +74,7 @@ function ChainSection(props: {
         <>
           <p className="muted">
             Dicoba menurut urutan di bawah. Provider yang tidak tersedia diulang sampai {retries} kali sebelum pindah ke cadangan; batas waktu, penolakan, dan hasil tidak valid tidak
-            diulang di provider yang sama.{extra}
+            diulang di provider yang sama.
           </p>
           {mock && (
             <p className="alert" role="status">
@@ -141,66 +137,23 @@ function TranslationChain({ status }: { status: TranslationStatus }) {
   );
 }
 
-function TtsChain({ status }: { status: TtsStatus }) {
-  return (
-    <ChainSection
-      title="Rantai TTS (dubbing)"
-      configured={status.configured}
-      reason={status.reason}
-      retries={status.retries}
-      mock={isMockChain(status.providers)}
-      remote={hasRemote(status.providers)}
-      mockText={
-        <>
-          Provider TTS <strong>tiruan</strong> (untuk uji coba): audio dubbing yang dihasilkan adalah <strong>nada tiruan, bukan suara</strong>.
-        </>
-      }
-      remoteText="Ada provider di host lain dalam rantai ini: teks terjemahan dikirim lewat jaringan bila provider itu yang dipakai."
-      extra={status.default_voice ? ` Suara bawaan: ${status.default_voice}.` : ' Suara bawaan tidak diisi, jadi bawaan provider yang dipakai.'}
-      unconfigured={
-        <p className="muted">
-          Isi <code>GENVORA_TTS_PROVIDER</code> untuk satu provider, atau <code>GENVORA_TTS_PROVIDERS</code> untuk rantai terurut (mis. <code>local,local2</code>), di berkas{' '}
-          <code>.env</code> lalu mulai ulang backend. Keduanya tidak boleh diisi bersamaan. Worker-nya diatur lewat <code>GENVORA_TTS_URL</code>, atau{' '}
-          <code>GENVORA_TTS_LOCAL_URL</code> dan <code>GENVORA_TTS_LOCAL2_URL</code> untuk rantai, dan suara bawaan lewat <code>GENVORA_TTS_VOICE</code>; lihat{' '}
-          <code>.env.example</code>. Kunci API hanya di <code>.env</code> itu, tidak pernah diminta atau ditampilkan di halaman ini.
-        </p>
-      }
-    >
-      {sortedChain(status.providers).map((n) => (
-        <ChainRow<TtsProviderInfo>
-          key={n.provider.id}
-          node={n}
-          detail={
-            <div>
-              <dt>Suara</dt>
-              <dd>{voicesLabel(n.provider.voices)}</dd>
-            </div>
-          }
-        />
-      ))}
-    </ChainSection>
-  );
-}
-
 export interface ProvidersViewProps {
   data: ProvidersResponse | null;
   history: ProviderAttempt[] | null;
-  capability: CapabilityFilter;
   /** Galat memuat status (mis. backend tidak terjangkau) — beda dari belum dikonfigurasi. */
   error?: string | null;
   historyError?: string | null;
   loading?: boolean;
-  onCapability: (c: CapabilityFilter) => void;
   onRefresh: () => void;
 }
 
 /** Halaman Provider presentasional: seluruh state datang dari props. */
-export function ProvidersView({ data, history, capability, error, historyError, loading, onCapability, onRefresh }: ProvidersViewProps) {
+export function ProvidersView({ data, history, error, historyError, loading, onRefresh }: ProvidersViewProps) {
   return (
     <>
       <h1>Provider</h1>
       <p className="lead">
-        Rantai terjemahan dan TTS yang terkonfigurasi di backend, kesehatan terakhirnya, dan percobaan panggilan terbaru. Pilihan provider diatur di berkas <code>.env</code>, bukan
+        Rantai terjemahan yang terkonfigurasi di backend, kesehatan terakhirnya, dan percobaan panggilan terbaru. Pilihan provider diatur di berkas <code>.env</code>, bukan
         di halaman ini.
       </p>
       <div className="tr-actions">
@@ -245,19 +198,10 @@ export function ProvidersView({ data, history, capability, error, historyError, 
           </section>
 
           <TranslationChain status={data.translation} />
-          <TtsChain status={data.tts} />
 
           <section className="block" aria-label="Riwayat percobaan provider">
             <div className="block-head">
               <h2>Riwayat percobaan</h2>
-              <span className="tp-actions">
-                <label htmlFor="history-capability">Jenis</label>
-                <select id="history-capability" value={capability} onChange={(e) => onCapability(e.target.value as CapabilityFilter)}>
-                  <option value="">Semua</option>
-                  <option value="translation">Terjemahan</option>
-                  <option value="tts">TTS</option>
-                </select>
-              </span>
             </div>
             <p className="muted">Satu baris per percobaan panggilan job, termasuk retry; pemeriksaan kesehatan tidak dicatat. Tanpa teks segmen, alamat, dan kunci API.</p>
             {historyError && (
@@ -268,7 +212,7 @@ export function ProvidersView({ data, history, capability, error, historyError, 
             {history === null && !historyError ? (
               <p className="muted">Memuat riwayat…</p>
             ) : history && history.length === 0 ? (
-              <p className="muted">Belum ada percobaan tercatat{capability ? ` untuk ${CAPABILITY_LABEL[capability]}` : ''}.</p>
+              <p className="muted">Belum ada percobaan tercatat.</p>
             ) : (
               <ul className="rows rows-providers">
                 {(history ?? []).map((a) => (
@@ -299,7 +243,6 @@ export function ProvidersView({ data, history, capability, error, historyError, 
 export function Providers() {
   const [data, setData] = useState<ProvidersResponse | null>(null);
   const [history, setHistory] = useState<ProviderAttempt[] | null>(null);
-  const [capability, setCapability] = useState<CapabilityFilter>('');
   const [error, setError] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -327,7 +270,7 @@ export function Providers() {
   useEffect(() => {
     let cancelled = false;
     api
-      .providerHistory(capability)
+      .providerHistory()
       .then((h) => {
         if (cancelled) return;
         setHistory(h);
@@ -337,17 +280,15 @@ export function Providers() {
     return () => {
       cancelled = true;
     };
-  }, [capability, reloadKey]);
+  }, [reloadKey]);
 
   return (
     <ProvidersView
       data={data}
       history={history}
-      capability={capability}
       error={error}
       historyError={historyError}
       loading={loading}
-      onCapability={setCapability}
       onRefresh={load}
     />
   );

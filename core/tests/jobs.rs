@@ -179,7 +179,7 @@ async fn unknown_job_kinds_from_another_version_are_skipped_and_left_untouched()
     let media = Uuid::new_v4();
     let (queued, running) = (Uuid::new_v4(), Uuid::new_v4());
 
-    // Baris asing seperti dari cabang/versi lain (kind yang belum dikenal v0.5; `dub` kini dikenal),
+    // Baris asing seperti dari cabang/versi lain (kind yang tidak dikenal versi ini),
     // satu antre paling tua dan satu tertahan "running".
     let (q, r, med) = (queued.to_string(), running.to_string(), media.to_string());
     db.call(move |c| {
@@ -214,11 +214,11 @@ async fn unknown_job_kinds_from_another_version_are_skipped_and_left_untouched()
         .await
         .unwrap();
     assert_eq!(rows, vec![("provider_sync".to_string(), "queued".to_string()), ("provider_sync".to_string(), "running".to_string())]);
-    // `dub` (v0.5) justru dikenal: bisa diantre, terdaftar, dan diklaim worker
-    let dub = m.enqueue(JobKind::Dub, Some(media)).await.unwrap();
-    assert_eq!(dub.kind, JobKind::Dub);
-    assert!(m.list(10).await.unwrap().iter().any(|j| j.id == dub.id));
-    assert_eq!(m.claim_next().await.unwrap().unwrap().id, dub.id);
+    // Kind yang dikenal versi ini tetap bisa diantre, terdaftar, dan diklaim worker.
+    let known2 = m.enqueue(JobKind::Transcribe, Some(media)).await.unwrap();
+    assert_eq!(known2.kind, JobKind::Transcribe);
+    assert!(m.list(10).await.unwrap().iter().any(|j| j.id == known2.id));
+    assert_eq!(m.claim_next().await.unwrap().unwrap().id, known2.id);
     let _ = std::fs::remove_dir_all(dir);
 }
 

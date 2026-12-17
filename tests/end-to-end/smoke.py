@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Test E2E browser penuh (Playwright + Chromium) untuk v0.8 (mencakup v0.1-v0.7).
+"""Test E2E browser penuh (Playwright + Chromium) untuk v0.12.0 (mencakup v0.1-v0.10).
 
-Fase A (tanpa kata sandi): saklar terjemahan/dubbing, upload tus (termasuk koneksi diputus di tengah),
+Fase A (tanpa kata sandi): saklar terjemahan (tanpa saklar/jalur dubbing sejak v0.12.0), upload tus (termasuk koneksi diputus di tengah),
 konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, impor dari tautan (yt-dlp palsu), transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
 Fase B (dengan kata sandi): login, sesi bertahan, transkripsi + subtitle di bawah autentikasi, logout.
 Fase C (v0.4, provider terjemahan TIRUAN `mock`): terjemahkan dari UI, subtitle bilingual di video, override per video, bertahan setelah restart.
-Fase D (v0.5, provider TTS TIRUAN `mock` = nada, bukan suara): buat dubbing dari UI, putar trek dubbing yang disinkronkan, kembali ke audio asli, bertahan setelah reload, hapus; lalu v0.6: halaman Provider (rantai mock ditandai tiruan, riwayat percobaan, saringan jenis) dan saringan riwayat Antrean.
+Fase D (v0.12.0, ketiadaan TTS/dubbing): sesudah transkripsi + terjemahan mock, halaman tontonan tanpa panel/saklar/toggle dubbing, endpoint lama 404 dan tidak membuat job, UI tidak memanggil /dubbing atau /api/tts; lalu halaman Provider (rantai terjemahan saja, mock ditandai tiruan, riwayat percobaan tanpa saringan jenis) dan saringan riwayat Antrean.
 Fase E (v0.8): HLS tanpa CORS lewat relay, MP4 lintas-origin langsung lalu relay, HLS langsung ber-CORS
 tanpa relay; video harus benar-benar maju dan tidak boleh ada pelanggaran CSP.
 Fase F (v0.8): job gagal lalu retry, pembatalan job berjalan, hapus media, 404, semua halaman utama,
@@ -146,7 +146,7 @@ def video_plays(pg, timeout=15000):
 
 def watch(pg, fase):
     """Catat semua sinyal kegagalan browser satu fase; diperiksa check_clean()."""
-    rec = {"fase": fase, "pageerror": [], "console": [], "requestfailed": [], "http": []}
+    rec = {"fase": fase, "pageerror": [], "console": [], "requestfailed": [], "http": [], "forbidden": []}
     diagnostics.append(rec); open_pages.append(pg)
     pg.on("pageerror", lambda e: rec["pageerror"].append(str(e)))
     def on_console(m):
@@ -155,11 +155,11 @@ def watch(pg, fase):
     pg.on("console", on_console)
     pg.on("requestfailed", lambda r: rec["requestfailed"].append(f"{r.method} {r.url} {r.failure}"))
     pg.on("response", lambda r: r.status >= 400 and rec["http"].append(f"{r.status} {r.request.method} {r.url}"))
+    # v0.12.0: UI tidak boleh memanggil endpoint TTS/dubbing lama sama sekali.
+    # Probe 404 yang disengaja memakai pg.request (bukan permintaan halaman), jadi tidak tercatat di sini.
+    pg.on("request", lambda r: re.search(r"/api/tts($|[/?])|/dubbing($|[/?])|/dub($|[/?])", r.url)
+          and rec["forbidden"].append(f"{r.method} {r.url}"))
     return rec
-
-# Respons galat yang memang bagian dari alur normal: manifest dubbing yang belum
-# ada dijawab 404 dan UI menafsirkannya sebagai "belum ada" (lihat Watch.tsx).
-ALLOW_COMMON = ("404|/dubbing?lang=",)  # "a|b" = semua potongan harus ada
 
 def check_clean(rec, allow=()):
     """Tidak ada pageerror, pelanggaran CSP, atau error console/jaringan tak terduga.
@@ -167,9 +167,10 @@ def check_clean(rec, allow=()):
     `allow` adalah potongan URL yang sempit untuk galat yang sengaja dipicu fase
     itu (mis. kata sandi salah, unggahan yang diputus); CSP tidak pernah diizinkan.
     """
-    allowed = ALLOW_COMMON + tuple(allow)
+    allowed = tuple(allow)  # "a|b" = semua potongan harus ada; tanpa pengecualian umum (v0.12.0)
     bad = []
     bad += [f"pageerror: {x}" for x in rec["pageerror"]]
+    bad += [f"panggilan TTS/dubbing terlarang: {x}" for x in rec["forbidden"]]
     for kind in ("console", "requestfailed", "http"):
         for x in rec[kind]:
             # ERR_ABORTED = permintaan panjang (SSE, media) yang ditutup browser saat navigasi.
@@ -281,18 +282,24 @@ cp '{mp4}' "$out"
         b = launch(p); ctx = b.new_context(); pg = ctx.new_page()
         rec = watch(pg, "A")
 
-        # 1. saklar terjemahan/dubbing
-        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": True, "subtitle_mode": "both", "target_language": "id"})
+        # 1. saklar terjemahan; tidak ada saklar/jalur dubbing (dihapus v0.12.0)
+        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "subtitle_mode": "both", "target_language": "id"})
         pg.goto(BASE + "/settings"); pg.wait_for_selector(".lanes")
         sw = lambda n: pg.locator(f'.lanes [role=switch][aria-label^="{n}"]')
         assert sw("Terjemahan").get_attribute("aria-checked") == "true"
+        assert sw("Dubbing").count() == 0, "saklar dubbing harus sudah dihapus"
+        assert pg.locator(".lanes .lane").count() == 2, "jalur hanya audio asli + terjemahan"
         sw("Terjemahan").click()
-        expect(sw("Dubbing")).to_have_attribute("aria-checked", "false")
-        expect(sw("Dubbing")).to_be_disabled()
+        expect(sw("Terjemahan")).to_have_attribute("aria-checked", "false")
         sw("Terjemahan").click()
         expect(sw("Terjemahan")).to_have_attribute("aria-checked", "true")
-        assert pg.locator(".lanes-foot strong").inner_text() == "Dubbing AI"
-        print("OK 1  saklar terjemahan/dubbing")
+        mode = pg.locator(".lanes-foot strong").inner_text()
+        assert mode in ("Audio asli", "Subtitle terjemahan"), mode
+        assert "Dubbing" not in pg.locator("main").inner_text()
+        opts = pg.request.get(BASE + "/api/settings").json()
+        assert "dubbing_enabled" not in opts["options"] and "dubbing_enabled" not in opts["effective"]
+        assert opts["effective"]["playback_mode"] in ("original", "subtitled")
+        print("OK 1  saklar terjemahan, tanpa saklar/jalur dubbing")
 
         # 2. upload tus + pemutaran
         pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(mp4))
@@ -384,7 +391,7 @@ cp '{mp4}' "$out"
     with sync_playwright() as p:
         b = launch(p); pg = b.new_page()
         rec = watch(pg, "C")
-        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
+        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
         pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
         pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
         vid = pg.url.rstrip("/").split("/")[-1]
@@ -460,91 +467,81 @@ cp '{mp4}' "$out"
         b.close()
     stop(srv); stop(eng)
 
-    # ===== FASE D: dubbing v0.5 (TTS mock = nada tiruan, bukan suara) =====
+    # ===== FASE D: ketiadaan TTS/dubbing v0.12.0 (terjemahan mock tetap jalan) =====
     eng = start_engine("d")
-    srv = start_server("d", GENVORA_TRANSLATION_PROVIDER="mock", GENVORA_TTS_PROVIDER="mock")
+    srv = start_server("d", GENVORA_TRANSLATION_PROVIDER="mock")
     with sync_playwright() as p:
         b = launch(p); pg = b.new_page()
         rec = watch(pg, "D")
-        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
+        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
         pg.goto(BASE + "/upload"); pg.set_input_files("input[type=file]", str(panjang))
         pg.wait_for_selector("text=Tonton sekarang"); pg.click("text=Tonton sekarang"); video_plays(pg)
         vid = pg.url.rstrip("/").split("/")[-1]
         assert pg.locator(".rail a[href='/providers']").count() == 1, "Provider adalah halaman nyata di navigasi utama"
-        pg.wait_for_selector(".dub-panel")
-        buat = pg.locator(".dub-panel button:has-text('Buat dubbing')")
-        assert buat.is_disabled(), "tanpa transkrip/terjemahan dan saklar mati, dubbing harus nonaktif"
         pg.click("button:has-text('Buat transkrip')"); pg.wait_for_selector(".tp-list li", timeout=30000)
         pg.click(".tr-panel button:has-text('Terjemahkan')"); pg.wait_for_selector(".tr-result", timeout=30000)
+        assert "5 dari 5 segmen diterjemahkan ke Indonesia" in pg.locator(".tr-result").inner_text()
 
-        # 14. buat dubbing dari UI: saklar per video, suara mock, selesai dengan trek terkonfirmasi
-        assert "nada tiruan, bukan suara" in pg.locator(".dub-panel").inner_text(), "TTS mock wajib ditandai nada tiruan"
-        assert buat.is_disabled(), "dubbing global mati dan belum dinyalakan per video"
-        pg.select_option("#dub-enabled", "on")
-        expect(buat).to_be_enabled(timeout=10000)
-        assert pg.request.get(BASE + "/api/settings").json()["options"]["dubbing_enabled"] is False, "override video tidak boleh mengubah global"
-        pg.select_option("#dub-voice", "mock-tone")
-        assert pg.locator(".dub-panel [data-audio='dubbed']").is_disabled(), "tanpa trek terkonfirmasi, Dubbing tidak boleh ditawarkan"
-        buat.click()
-        pg.wait_for_selector(".dub-result", timeout=60000)
-        assert "5 dari 5 segmen didubbing ke Indonesia" in pg.locator(".dub-result").inner_text()
-        manifest = pg.request.get(BASE + f"/api/media/{vid}/dubbing?lang=id").json()
-        assert manifest["provider_kind"] == "mock" and manifest["voice"] == "mock-tone" and manifest["track_file"], manifest
-        assert [x["status"] for x in manifest["segments"]] == ["ok"] * 5, manifest["segments"]
-        assert pg.request.get(BASE + f"/api/media/{vid}/dubbing/audio?lang=id").status == 200
-        print("OK 14 buat dubbing mock dari UI, trek terkonfirmasi")
+        # 14. tidak ada panel/saklar/toggle dubbing di halaman tontonan sesudah terjemahan selesai
+        assert pg.locator(".dub-panel").count() == 0
+        assert pg.locator("#dub-enabled").count() == 0 and pg.locator("#dub-voice").count() == 0
+        assert pg.locator("[data-audio='dubbed']").count() == 0
+        assert pg.locator("audio").count() == 0, "tidak boleh ada elemen audio dubbing terpisah"
+        assert not pg.evaluate("document.querySelector('video').muted"), "video tidak boleh dibisukan trek dubbing"
+        body = pg.locator("main").inner_text()
+        assert "Dubbing" not in body and "TTS" not in body, body
+        media = pg.request.get(BASE + f"/api/media/{vid}").json()
+        assert "dubbings" not in media, list(media)
+        eff = pg.request.get(BASE + f"/api/media/{vid}/settings").json()
+        assert "dubbing_enabled" not in (eff["overrides"] or {}) and "dubbing_enabled" not in eff["effective"]
+        assert eff["effective"]["playback_mode"] in ("original", "subtitled")
+        print("OK 14 halaman tontonan tanpa panel/saklar/toggle dubbing")
 
-        # 15. audio Dubbing disinkronkan (video dibisukan, subtitle tetap), lalu kembali ke Asli
+        # 15. endpoint lama 404 (bukan SPA 200/501) dan tidak membuat job; payload settings lama tetap diterima
+        jobs_before = len(pg.request.get(BASE + "/api/jobs").json()["items"])
+        for method, path in (("post", f"/api/media/{vid}/dub"), ("get", f"/api/media/{vid}/dubbing?lang=id"),
+                             ("delete", f"/api/media/{vid}/dubbing?lang=id"), ("get", f"/api/media/{vid}/dubbing/audio?lang=id"),
+                             ("get", "/api/tts")):
+            status = getattr(pg.request, method)(BASE + path).status
+            assert status == 404, f"{method.upper()} {path} -> {status}, harus 404"
+        assert len(pg.request.get(BASE + "/api/jobs").json()["items"]) == jobs_before, "endpoint lama tidak boleh membuat job"
+        lama = pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": True, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
+        assert lama.status == 200 and "dubbing_enabled" not in lama.json()["options"], "field lama diterima tetapi tidak diekspos"
+        print("OK 15 endpoint dubbing/TTS lama 404 tanpa job baru, payload lama diterima inert")
+
+        # 16. audio asli + subtitle tetap, bertahan setelah reload, Antrean tanpa label/saringan dubbing
         assert cues_loaded(pg) == 5
-        pg.click(".dub-panel [data-audio='dubbed']")
-        pg.wait_for_selector("audio", state="attached")  # elemen audio dubbing memang tidak ditampilkan
-        pg.wait_for_function("() => document.querySelector('audio').readyState >= 1 && document.querySelector('video').muted", timeout=15000)
-        assert "/dubbing/audio?lang=id" in pg.evaluate("document.querySelector('audio').src")
-        assert pg.locator("track").count() == 1 and cues_loaded(pg) == 5, "subtitle mengikuti pengaturan pengguna, bukan pilihan audio"
-        pg.evaluate("document.querySelector('video').currentTime = 6")
-        pg.wait_for_function("() => Math.abs(document.querySelector('audio').currentTime - 6) < 0.6", timeout=10000)
-        pg.evaluate("document.querySelector('video').play()")
-        pg.wait_for_function("() => !document.querySelector('video').paused && !document.querySelector('audio').paused", timeout=10000)
-        pg.wait_for_function("() => document.querySelector('video').currentTime > 6.5", timeout=10000)
-        drift = pg.evaluate("Math.abs(document.querySelector('video').currentTime - document.querySelector('audio').currentTime)")
-        assert drift < 0.75, f"trek dubbing melenceng {drift} dtk dari video"
-        pg.evaluate("document.querySelector('video').pause()")
-        pg.wait_for_function("() => document.querySelector('audio').paused", timeout=10000)
-        pg.click(".dub-panel button:has-text('Kembali ke audio asli')")
-        pg.wait_for_function("() => !document.querySelector('audio') && !document.querySelector('video').muted", timeout=10000)
-        print(f"OK 15 trek dubbing disinkronkan (drift {drift:.2f} dtk), kembali ke audio asli")
-
-        # 16. bertahan setelah reload, tampil di Antrean, lalu dihapus dua langkah
-        pg.reload(); pg.wait_for_selector(".dub-result", timeout=15000)
-        assert pg.locator("#dub-enabled").input_value() == "on"
-        expect(pg.locator(".dub-panel [data-audio='dubbed']")).to_be_enabled(timeout=10000)
+        assert pg.locator("track").count() == 1
+        pg.reload(); pg.wait_for_selector(".tr-result", timeout=15000)
+        assert pg.locator(".dub-panel").count() == 0 and pg.locator("audio").count() == 0
+        assert cues_loaded(pg) == 5
         pg.goto(BASE + "/queue"); pg.wait_for_selector(".rows-jobs")
-        assert "Dubbing" in pg.locator(".rows-jobs").inner_text(), "job dub harus berlabel Dubbing di Antrean"
-        pg.goto(BASE + f"/watch/{vid}"); pg.wait_for_selector(".dub-result", timeout=15000)
-        pg.click(".dub-panel button:has-text('Hapus dubbing')")
-        assert pg.locator(".dub-result").count() == 1, "hapus butuh konfirmasi"
-        pg.click(".dub-panel button:has-text('Ya, hapus dubbing')")
-        pg.wait_for_function("() => !document.querySelector('.dub-result')", timeout=10000)
-        assert pg.locator(".dub-panel [data-audio='dubbed']").is_disabled()
-        assert pg.request.get(BASE + f"/api/media/{vid}/dubbing?lang=id").status == 404
-        print("OK 16 dubbing bertahan setelah reload, ada di Antrean, terhapus")
+        assert "Dubbing" not in pg.locator(".rows-jobs").inner_text(), "Antrean tidak boleh berlabel Dubbing"
+        kinds = pg.eval_on_selector_all("#queue-kind option", "els => els.map(e => e.value)")
+        assert "dub" not in kinds, kinds
+        print("OK 16 audio asli + subtitle bertahan setelah reload, Antrean tanpa dubbing")
 
-        # 17. v0.6: halaman Provider nyata (mock tetap ditandai tiruan) + riwayat, lalu saringan Antrean
+        # 17. halaman Provider: rantai terjemahan saja + riwayat; saringan Antrean terjemahan
         pg.click(".rail a[href='/providers']"); pg.wait_for_selector("text=Rantai terjemahan", timeout=15000)
         pg.wait_for_selector("section[aria-label='Riwayat percobaan provider'] .rows li", timeout=15000)
         body = pg.locator("main").inner_text()
-        assert "nada tiruan, bukan suara" in body and "bukan terjemahan sungguhan" in body, "mock harus ditandai tiruan"
+        assert "Rantai TTS" not in body and "nada tiruan" not in body, "rantai TTS harus sudah dihapus"
+        assert "bukan terjemahan sungguhan" in body, "mock terjemahan harus ditandai tiruan"
         assert "Sehat" in body and "Biaya dan kuota tidak tersedia" in body, "health tampil, biaya tidak dikarang"
         assert pg.locator("main input").count() == 0, "tidak ada form kunci API"
-        pg.select_option("#history-capability", "tts")
-        pg.wait_for_function("() => { const r = document.querySelector(\"section[aria-label='Riwayat percobaan provider'] .rows\"); return r && r.innerText.includes('TTS') && !r.innerText.includes('Terjemahan ·'); }", timeout=10000)
+        assert pg.locator("#history-capability").count() == 0, "saringan jenis riwayat (termasuk TTS) harus sudah dihapus"
+        rows = pg.locator("section[aria-label='Riwayat percobaan provider'] .rows").inner_text()
+        assert "Terjemahan ·" in rows and "TTS" not in rows, rows
+        providers = pg.request.get(BASE + "/api/providers").json()
+        assert "tts" not in providers and "translation" in providers, list(providers)
+        assert pg.request.get(BASE + "/api/providers/history?capability=tts").status == 400
         pg.goto(BASE + "/queue"); pg.wait_for_selector("#queue-kind")
-        pg.select_option("#queue-kind", "dub"); pg.select_option("#queue-status", "succeeded")
+        pg.select_option("#queue-kind", "translate"); pg.select_option("#queue-status", "succeeded")
         pg.wait_for_selector(".rows-jobs", timeout=10000)
-        assert "Dubbing" in pg.locator(".rows-jobs").inner_text(), "saringan riwayat harus menemukan job dub"
+        assert "Terjemahan" in pg.locator(".rows-jobs").inner_text(), "saringan riwayat harus menemukan job terjemahan"
         assert "Halaman riwayat dari server" in pg.locator("main").inner_text(), "halaman query tidak boleh mengaku langsung"
-        print("OK 17 halaman Provider, riwayat percobaan, saringan Antrean")
-        check_clean(rec)
+        print("OK 17 halaman Provider terjemahan saja, riwayat, saringan Antrean")
+        check_clean(rec)   # termasuk: UI tidak pernah memanggil /dubbing atau /api/tts
         b.close()
     stop(srv); stop(eng)
 
@@ -704,7 +701,7 @@ cp '{mp4}' "$out"
         def jaga(route):
             eksternal.append(route.request.url); route.abort()
         ctx.route(re.compile(r"^https?://(?!127\.0\.0\.1:)"), jaga)
-        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "dubbing_enabled": False, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
+        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
         status = pg.request.get(BASE + "/api/cloud").json()
         assert status["available"] and status["capabilities"]["assisted_download"], status
         assert status["auth"]["state"] == "unconfigured", status   # assisted tidak bergantung Open Platform

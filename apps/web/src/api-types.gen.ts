@@ -194,7 +194,7 @@ export interface paths {
                 };
             };
         };
-        /** Simpan opsi pemrosesan (terjemahan/dubbing dapat dimatikan) */
+        /** Simpan opsi pemrosesan (terjemahan dapat dimatikan) */
         put: {
             parameters: {
                 query?: never;
@@ -2215,280 +2215,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/media/{id}/dub": {
-        parameters: {
-            query?: {
-                /** @description Suara TTS; kosong = GENVORA_TTS_VOICE atau bawaan provider. Divalidasi terhadap daftar suara provider bila provider membatasinya */
-                voice?: string;
-            };
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Buat job dubbing (background, kind dub) dari terjemahan segar bahasa tujuan efektif video ini. Melanjutkan manifest yang masih berlaku (retry hanya segmen gagal/belum). Bila sudah ada job dub aktif dengan bahasa dan suara yang sama, job itu dikembalikan. */
-        post: {
-            parameters: {
-                query?: {
-                    /** @description Suara TTS; kosong = GENVORA_TTS_VOICE atau bawaan provider. Divalidasi terhadap daftar suara provider bila provider membatasinya */
-                    voice?: string;
-                };
-                header?: never;
-                path: {
-                    id: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Job dibuat atau job aktif dikembalikan */
-                202: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["Job"];
-                    };
-                };
-                /** @description Suara tidak valid atau tidak dikenal provider */
-                400: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description Media tidak ada */
-                404: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description Terjemahan/dubbing dimatikan (global/per video), transkrip atau terjemahan belum ada, terjemahan basi, tidak ada segmen terjemahan yang valid, bahasa tidak didukung provider, durasi media tidak diketahui, dubbing yang sama sudah selesai, atau job dub bahasa/suara lain sedang berjalan */
-                409: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description Provider TTS tidak dikonfigurasi */
-                501: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-            };
-        };
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/media/{id}/dubbing": {
-        parameters: {
-            query?: {
-                /** @description Bahasa tujuan; default = bahasa tujuan efektif video */
-                lang?: string;
-            };
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        /** Manifest dubbing per segmen (termasuk hasil parsial). 404 bila belum ada atau sudah basi (terjemahan berubah) */
-        get: {
-            parameters: {
-                query?: {
-                    /** @description Bahasa tujuan; default = bahasa tujuan efektif video */
-                    lang?: string;
-                };
-                header?: never;
-                path: {
-                    id: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description OK */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["Dubbing"];
-                    };
-                };
-                /** @description Kode bahasa tidak valid */
-                400: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description Belum ada */
-                404: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-            };
-        };
-        put?: never;
-        post?: never;
-        /** Hapus dubbing bahasa ini (manifest, audio segmen, trek; dan hentikan job dub yang masih antre/berjalan) */
-        delete: {
-            parameters: {
-                query?: {
-                    /** @description Bahasa tujuan; default = bahasa tujuan efektif video */
-                    lang?: string;
-                };
-                header?: never;
-                path: {
-                    id: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Dihapus */
-                204: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description Kode bahasa tidak valid */
-                400: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description Belum ada */
-                404: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-            };
-        };
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/media/{id}/dubbing/audio": {
-        parameters: {
-            query?: {
-                /** @description Bahasa tujuan; default = bahasa tujuan efektif video */
-                lang?: string;
-            };
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        /** Trek dubbing m4a (AAC) dengan HTTP Range, sepanjang media dan sejajar timestamp asli. Segmen gagal/dilewati/unsyncable adalah hening di slotnya (fallback subtitle). File asli tidak diubah. */
-        get: {
-            parameters: {
-                query?: {
-                    /** @description Bahasa tujuan; default = bahasa tujuan efektif video */
-                    lang?: string;
-                };
-                header?: never;
-                path: {
-                    id: string;
-                };
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description audio/mp4 penuh */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "audio/mp4": string;
-                    };
-                };
-                /** @description Sebagian (Range) */
-                206: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description Kode bahasa tidak valid */
-                400: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-                /** @description Dubbing belum ada, sudah basi, atau trek belum dibuat */
-                404: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content?: never;
-                };
-            };
-        };
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/tts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Status rantai TTS (v0.6), bentuk yang sama seperti terjemahan ditambah default_voice. Tanpa URL atau API key */
-        get: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description OK */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["TtsStatus"];
-                    };
-                };
-            };
-        };
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/providers": {
         parameters: {
             query?: never;
@@ -2496,7 +2222,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Pemantauan provider (v0.6, terautentikasi): kedua rantai terurut beserta health, hitungan job per status, konkurensi job, jeda retry, dan versi. Tanpa URL, API key, biaya, atau kuota. /api/health publik tetap tanpa detail provider. */
+        /** Pemantauan provider (v0.6, terautentikasi): rantai terjemahan terurut beserta health, hitungan job per status, konkurensi job, jeda retry, dan versi. Tanpa URL, API key, biaya, atau kuota. /api/health publik tetap tanpa detail provider. */
         get: {
             parameters: {
                 query?: never;
@@ -2538,7 +2264,7 @@ export interface paths {
                 query?: {
                     /** @description Dibatasi 1..200 */
                     limit?: number;
-                    capability?: "translation" | "tts";
+                    capability?: "translation";
                 };
                 header?: never;
                 path?: never;
@@ -2809,11 +2535,11 @@ export interface components {
         /** @enum {string} */
         SubtitleMode: "off" | "original" | "translated" | "both";
         /** @enum {string} */
-        PlaybackMode: "original" | "subtitled" | "dubbed";
+        PlaybackMode: "original" | "subtitled";
         /** @enum {string} */
         SourceKind: "direct" | "hls" | "unknown";
         /** @enum {string} */
-        JobKind: "prepare_playback" | "transcribe" | "import_url" | "translate" | "dub" | "import_cloud";
+        JobKind: "prepare_playback" | "transcribe" | "import_url" | "translate" | "import_cloud";
         /**
          * @description succeeded = completed pada instruksi master; nama proyek dipertahankan demi kompatibilitas
          * @enum {string}
@@ -2821,8 +2547,6 @@ export interface components {
         JobStatus: "queued" | "running" | "succeeded" | "failed" | "cancelled";
         ProcessingOptions: {
             translation_enabled: boolean;
-            /** @description Preferensi pengguna; efektif hanya bila translation_enabled true */
-            dubbing_enabled: boolean;
             subtitle_mode: components["schemas"]["SubtitleMode"];
             /** @description Bahasa tujuan default, mis. id, en, pt-br. Tidak valid -> id */
             target_language: string;
@@ -2832,11 +2556,9 @@ export interface components {
              */
             source_language: string;
         };
-        /** @description Override per video. null/tidak ada = ikuti pengaturan global. Berkas lama tanpa dubbing_enabled = ikuti global. */
+        /** @description Override per video. null/tidak ada = ikuti pengaturan global. */
         VideoOverrides: {
             translation_enabled?: boolean | null;
-            /** @description Saklar dubbing per video (v0.5); efektif hanya bila terjemahan aktif */
-            dubbing_enabled?: boolean | null;
             source_language?: string | null;
             target_language?: string | null;
             subtitle_mode?: components["schemas"]["SubtitleMode"] | null;
@@ -2883,17 +2605,6 @@ export interface components {
             checked_at: number;
             timeout_secs: number;
             provider: components["schemas"]["TranslationProviderInfo"];
-        };
-        TtsProviderStatus: {
-            /** @description 1 = dicoba lebih dulu */
-            priority: number;
-            /** @enum {string} */
-            role: "primary" | "fallback";
-            available: boolean;
-            reason: string | null;
-            checked_at: number;
-            timeout_secs: number;
-            provider: components["schemas"]["TtsProviderInfo"];
         };
         TranslationStatus: {
             configured: boolean;
@@ -2952,109 +2663,6 @@ export interface components {
             segment_count: number;
             translated_count: number;
             failed_count: number;
-            updated_at: number;
-        };
-        TtsProviderInfo: {
-            /** @description local, local2, atau mock */
-            id: string;
-            name: string;
-            /**
-             * @description mock = nada tiruan (BUKAN suara); local = worker loopback; remote = teks dikirim lewat jaringan
-             * @enum {string}
-             */
-            kind: "mock" | "local" | "remote";
-            /** @description Kosong = tidak dibatasi */
-            languages: string[];
-            /** @description Kosong = tidak dibatasi */
-            voices: string[];
-        };
-        TtsStatus: {
-            configured: boolean;
-            /** @description Ada minimal satu provider sehat */
-            available: boolean;
-            /** @description Provider utama (field lama) */
-            provider: components["schemas"]["TtsProviderInfo"] | null;
-            providers: components["schemas"]["TtsProviderStatus"][];
-            /** @description GENVORA_TTS_VOICE bila diisi */
-            default_voice: string | null;
-            /** @description Retry per panggilan khusus galat unavailable (0..3) */
-            retries: number;
-            reason: string | null;
-        };
-        /**
-         * @description unsyncable = audio tidak muat di slotnya walau dipercepat 1,25x (hening + subtitle); skipped = tanpa terjemahan yang valid
-         * @enum {string}
-         */
-        DubbedSegmentStatus: "pending" | "ok" | "failed" | "unsyncable" | "skipped";
-        DubbedSegment: {
-            id: number;
-            /** Format: uuid */
-            video_id: string;
-            /** @description Detik */
-            start: number;
-            end: number;
-            /** @description Awal ruang waktu segmen di trek */
-            slot_start: number;
-            /** @description Akhir slot = min(start segmen berikut, durasi media) */
-            slot_end: number;
-            /** @description Teks asli (tidak pernah dihapus) */
-            text: string;
-            /** @description Teks yang disintesis; null bila segmen dilewati */
-            translation: string | null;
-            status: components["schemas"]["DubbedSegmentStatus"];
-            /** @description Pesan kegagalan */
-            error: string | null;
-            /** @description Nama berkas audio segmen (bukan path) */
-            audio_file: string | null;
-            /** @description Durasi audio TTS sebelum penyesuaian tempo */
-            audio_duration_secs: number | null;
-            /** @description 1,0 sampai 1,25; null bila segmen tidak masuk trek */
-            tempo: number | null;
-            /** @description Skema 2: penghasil audio, atau yang terakhir mencoba bila gagal; null untuk pending/skipped dan v1 */
-            provider: string | null;
-        };
-        Dubbing: {
-            /** @description 2 untuk hasil baru dan v1 yang sudah dimigrasi saat resume; 1 tetap dibaca */
-            schema_version: number;
-            /** Format: uuid */
-            video_id: string;
-            source_language: string;
-            target_language: string;
-            /** @description Provider utama saat dibuat atau dilanjutkan */
-            provider: string;
-            /** @description Skema 2: rantai sekarang lalu provenans lama. V1: kosong */
-            providers: components["schemas"]["ProviderRef"][];
-            /**
-             * @description mock = nada tiruan, bukan suara, UI wajib menandainya. Skema 2 adalah batas atas kepala berkas: remote bila ada provider remote terkonfigurasi atau tercatat
-             * @enum {string}
-             */
-            provider_kind: "mock" | "local" | "remote";
-            voice: string | null;
-            /** @description Skema 2: hash isi dan status terjemahan + bahasa + sidik jari transkrip + suara, tanpa kepala provider atau rantai. V1 memakai rumus lama */
-            fingerprint: string;
-            created_at: number;
-            updated_at: number;
-            /** @description Nama berkas trek m4a; null bila belum ada segmen yang masuk trek */
-            track_file: string | null;
-            track_duration_secs: number | null;
-            segments: components["schemas"]["DubbedSegment"][];
-        };
-        DubbingInfo: {
-            target_language: string;
-            provider: string;
-            /** @description Metadata lama tanpa field ini dibaca sebagai daftar kosong */
-            providers: components["schemas"]["ProviderRef"][];
-            /** @enum {string} */
-            provider_kind: "mock" | "local" | "remote";
-            voice: string | null;
-            segment_count: number;
-            dubbed_count: number;
-            failed_count: number;
-            unsyncable_count: number;
-            skipped_count: number;
-            pending_count: number;
-            has_track: boolean;
-            track_duration_secs: number | null;
             updated_at: number;
         };
         EffectiveOptions: components["schemas"]["ProcessingOptions"] & {
@@ -3314,8 +2922,6 @@ export interface components {
             overrides: components["schemas"]["VideoOverrides"] | null;
             /** @description Ringkasan terjemahan per bahasa tujuan */
             translations: components["schemas"]["TranslationInfo"][];
-            /** @description Ringkasan dubbing per bahasa tujuan (v0.5); metadata lama = daftar kosong */
-            dubbings: components["schemas"]["DubbingInfo"][];
         };
         Job: {
             /** Format: uuid */
@@ -3326,7 +2932,7 @@ export interface components {
             status: components["schemas"]["JobStatus"];
             progress: number;
             error: string | null;
-            /** @description Parameter job, mis. {"language":"en"}, {"source":"en","target":"id"}, atau dub {"target":"id","voice":null} */
+            /** @description Parameter job, mis. {"language":"en"} atau {"source":"en","target":"id"} */
             params: {
                 [key: string]: unknown;
             } | null;
@@ -3355,7 +2961,6 @@ export interface components {
             provider_retry_backoff_ms: number;
             jobs: components["schemas"]["JobCounts"];
             translation: components["schemas"]["TranslationStatus"];
-            tts: components["schemas"]["TtsStatus"];
         };
         /** @description Satu percobaan panggilan provider. Tanpa teks segmen, URL, dan API key; error sudah dibersihkan dan dibatasi. */
         ProviderAttempt: {
@@ -3367,7 +2972,7 @@ export interface components {
             /** Format: uuid */
             media_id: string | null;
             /** @enum {string} */
-            capability: "translation" | "tts";
+            capability: "translation";
             provider: string;
             /** @description 1 = pertama, lebih dari 1 = retry */
             attempt: number;

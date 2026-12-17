@@ -6,8 +6,8 @@ HTTPS di depannya bila harus diakses dari jaringan. Ini bukan panduan layanan pu
 multi-pengguna, dan v0.7 bukan rilis publik.
 
 Aturan yang ditegakkan kode: bind non-loopback ditolak kecuali `GENVORA_ALLOW_REMOTE=1`
-**dan** `GENVORA_PASSWORD` diisi; mesin transkripsi wajib loopback; provider terjemahan/TTS
-loopback kecuali opt-in `*_ALLOW_REMOTE` (HTTP tanpa enkripsi — teks transkrip/terjemahan
+**dan** `GENVORA_PASSWORD` diisi; mesin transkripsi wajib loopback; provider terjemahan
+loopback kecuali opt-in `GENVORA_TRANSLATION_ALLOW_REMOTE` (HTTP tanpa enkripsi — teks transkrip/terjemahan
 lewat jaringan apa adanya). Rekomendasi: tetap bind `127.0.0.1:8080` dan biarkan proxy yang
 menghadap jaringan.
 
@@ -58,8 +58,8 @@ GENVORA_ENGINE_URL=http://127.0.0.1:8765
 RUST_LOG=info
 ```
 
-Worker (transkripsi :8765, Hy-MT3 :8081, NLLB :8082, Ollama :11434, LibreTranslate :5000,
-TTS operator tanpa port bawaan) dijalankan sebagai unit sendiri-sendiri di loopback, dengan
+Worker (transkripsi :8765, Hy-MT3 :8081, NLLB :8082, Ollama :11434, LibreTranslate :5000)
+dijalankan sebagai unit sendiri-sendiri di loopback, dengan
 storage/audio yang sama untuk mesin transkripsi. Skrip `scripts/engine.sh` dan
 `translator.sh` membaca `.env` di root repo; di systemd lebih jelas memanggil perintahnya
 langsung atau menyamakan environment-nya. Aplikasi tetap jalan tanpa worker: fitur terkait
@@ -108,7 +108,7 @@ server {
 ## Firewall
 
 Hanya port proxy (443) yang boleh masuk dari jaringan. Backend 8080 dan semua worker
-(8765, 8081, 8082, 11434, 5000, TTS operator) tetap loopback dan tidak dibuka di firewall;
+(8765, 8081, 8082, 11434, 5000) tetap loopback dan tidak dibuka di firewall;
 worker Python juga menolak Host non-loopback, tetapi itu pertahanan kedua, bukan alasan
 membukanya. `GENVORA_ALLOW_PRIVATE_URLS` jangan pernah dipakai di deployment.
 
@@ -116,7 +116,7 @@ membukanya. `GENVORA_ALLOW_PRIVATE_URLS` jangan pernah dipakai di deployment.
 
 - Log backend ke journal (`RUST_LOG=info`); detail error provider dan rahasia tidak dicatat,
   tetapi log tetap dapat memuat path dan pesan yt-dlp — perlakukan sebagai data pribadi.
-- Disk: media asli + salinan playback + trek dubbing; impor dibatasi penjaga folder
+- Disk: media asli + salinan playback; impor dibatasi penjaga folder
   sementara, tetapi tidak ada kuota total pustaka. Pantau ruang `storage/`.
 - Cadangan dan pemulihan: `docs/BACKUP-RESTORE.md`. Pembaruan v0.7 membuat semua sesi lama
   tidak berlaku (login ulang sekali) dan dapat menjawab 403 sampai `GENVORA_ALLOWED_HOSTS`

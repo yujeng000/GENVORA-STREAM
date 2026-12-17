@@ -79,7 +79,7 @@ export function Queue() {
     <>
       <h1>Antrean</h1>
       <p className="lead">
-        Pekerjaan latar belakang: impor dari tautan, penyiapan pemutaran (konversi format), transkripsi, terjemahan, dan dubbing.
+        Pekerjaan latar belakang: impor dari tautan, penyiapan pemutaran (konversi format), transkripsi, dan terjemahan.
         <span className="live" data-live={live}>
           {live ? 'Terhubung langsung' : 'Menyambung ulang…'}
         </span>

@@ -1,8 +1,8 @@
-import type { ProviderAttempt, ProviderKind, ProviderRef, TranslationProviderInfo, TtsProviderInfo } from '../types';
+import type { ProviderAttempt, ProviderKind, ProviderRef, TranslationProviderInfo } from '../types';
 
 /**
- * Logika rantai provider (v0.6), cermin aturan backend di core/src/providers.rs,
- * core/src/translation/mod.rs, dan core/src/tts/mod.rs. Backend tetap yang
+ * Logika rantai provider terjemahan (v0.6), cermin aturan backend di
+ * core/src/providers.rs dan core/src/translation/mod.rs. Backend tetap yang
  * memvalidasi ulang saat job dibuat; di sini hanya agar tombol dan penjelasan
  * UI tidak mengasumsikan satu provider lagi.
  */
@@ -39,14 +39,6 @@ export function translationEligible(info: TranslationProviderInfo, source: strin
   return (source === 'auto' || languageSupported(info.languages, source)) && languageSupported(info.languages, target);
 }
 
-/** Daftar suara kosong = tidak dibatasi aplikasi; tanpa pilihan suara selalu layak. */
-export const voiceSupported = (info: TtsProviderInfo, voice: string | null): boolean =>
-  voice === null || info.voices.length === 0 || info.voices.includes(voice);
-
-/** Bahasa dan suara harus dapat dilayani provider yang SAMA, seperti backend. */
-export const ttsEligible = (info: TtsProviderInfo, language: string, voice: string | null): boolean =>
-  languageSupported(info.languages, language) && voiceSupported(info, voice);
-
 export interface ChainAssessment<P extends { id: string; name: string; kind: ProviderKind }> {
   /** Provider yang layak untuk pilihan ini, dalam urutan prioritas (sehat atau tidak). */
   eligible: ChainNode<P>[];
@@ -60,7 +52,7 @@ export interface ChainAssessment<P extends { id: string; name: string; kind: Pro
   note: string | null;
 }
 
-/** Menilai rantai untuk satu pilihan (bahasa/suara) tanpa mengasumsikan provider utama hidup. */
+/** Menilai rantai untuk satu pilihan bahasa tanpa mengasumsikan provider utama hidup. */
 export function assessChain<P extends { id: string; name: string; kind: ProviderKind }>(
   nodes: ChainNode<P>[],
   eligible: (info: P) => boolean,
@@ -146,7 +138,6 @@ export const KIND_LABEL_PROVIDER: Record<ProviderKind, string> = {
 
 export const CAPABILITY_LABEL: Record<ProviderAttempt['capability'], string> = {
   translation: 'Terjemahan',
-  tts: 'TTS',
 };
 
 export const ERROR_CLASS_LABEL: Record<NonNullable<ProviderAttempt['error_class']>, string> = {
@@ -165,17 +156,3 @@ export function formatAttemptDuration(ms: number): string {
 /** Daftar bahasa apa adanya; kosong dijelaskan jujur, bukan "semua bahasa". */
 export const languagesLabel = (languages: string[]): string =>
   languages.length === 0 ? 'Tidak dibatasi aplikasi (kemampuan mesinnya sendiri, bukan jaminan semua bahasa)' : languages.join(', ');
-
-/** Daftar suara apa adanya; kosong = aplikasi tidak membatasinya. */
-export const voicesLabel = (voices: string[]): string => (voices.length === 0 ? 'Tidak dibatasi aplikasi' : voices.join(', '));
-
-/**
- * Suara yang benar-benar bisa ditawarkan sebagai pilihan. Hanya bila SEMUA
- * provider membatasi suaranya daftar gabungannya lengkap; bila ada yang tidak
- * dibatasi, dropdown akan tampak lengkap padahal tidak, jadi tidak ditawarkan
- * (suara bawaan backend tetap dipakai).
- */
-export function selectableVoices(nodes: ChainNode<TtsProviderInfo>[]): string[] {
-  if (nodes.length === 0 || nodes.some((n) => n.provider.voices.length === 0)) return [];
-  return [...new Set(sortedChain(nodes).flatMap((n) => n.provider.voices))];
-}

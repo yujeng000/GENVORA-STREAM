@@ -3,7 +3,7 @@
  *
  * Satu berkas gaya global seperti sebelumnya: kelas semantik lama (.shell,
  * .rail, .main, .btn, .block, .rows, .chip, .bar, .lanes, .tp, .tr-panel,
- * .dub-panel, …) dipertahankan karena sebagian adalah kontrak test E2E;
+ * …) dipertahankan karena sebagian adalah kontrak test E2E;
  * yang berubah kulitnya, ditambah kelas shell/Beranda baru. Tanpa font,
  * gambar, ikon, atau CSS eksternal (CSP SPA), tanpa dependensi baru.
  * Animasi hanya transform/opacity/filter terbatas dan mati pada
@@ -40,7 +40,6 @@
   --focus: #9dffc4;
   --tone-source: #6ee7b7;
   --tone-translate: #2dd4bf;
-  --tone-dub: #a7f36b;
   --radius-panel: 22px;
   --radius-card: 16px;
   --radius: 12px;
@@ -543,7 +542,7 @@ details summary:hover { color: var(--text); }
   background: linear-gradient(160deg, rgba(22, 64, 40, 0.6), var(--surface) 40%, rgba(4, 20, 12, 0.88));
   box-shadow: var(--shadow-panel); backdrop-filter: blur(14px);
 }
-.dash .lanes { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.dash .lanes { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .dash .lane { grid-template-columns: minmax(0, 1fr); border-bottom: 0; border-right: 1px solid rgba(110, 240, 170, 0.11); }
 .dash .lanes-foot, .dash .lanes .alert { grid-column: 1 / -1; }
 .lane {
@@ -553,7 +552,6 @@ details summary:hover { color: var(--text); }
   border-bottom: 1px solid rgba(110, 240, 170, 0.11); min-width: 0;
 }
 .lane-translate { --tone: var(--tone-translate); }
-.lane-dub { --tone: var(--tone-dub); }
 .lane-head { display: flex; align-items: center; gap: 0.8rem; min-width: 0; }
 .lane-title { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
 .lane-title span { color: var(--text-2); font-size: 0.88rem; }
@@ -619,14 +617,13 @@ details summary:hover { color: var(--text); }
 .stage video::cue { font-size: 1.05rem; }
 video::cue(.tr) { color: #ffe08a; }
 
-.tp, .tr-panel, .dub-panel {
+.tp, .tr-panel {
   margin: 1.25rem 0; padding: 1.1rem 1.2rem; border: 1px solid var(--line); border-radius: var(--radius-panel);
   background: linear-gradient(160deg, rgba(22, 64, 40, 0.58), var(--surface) 40%, rgba(4, 20, 12, 0.88));
   box-shadow: var(--shadow-panel); backdrop-filter: blur(12px); min-width: 0;
 }
 .tp { border-left: 4px solid var(--tone-source); display: grid; gap: 0.8rem; }
 .tr-panel { border-left: 4px solid var(--tone-translate); }
-.dub-panel { border-left: 4px solid var(--tone-dub); }
 .tp-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.6rem 1rem; }
 .tp-head h2 { margin: 0; }
 .tp-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
@@ -648,10 +645,6 @@ video::cue(.tr) { color: #ffe08a; }
 .tr-grid label { color: var(--text-2); font-weight: 600; }
 .tr-actions, .tr-result { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 0.7rem; }
 .tr-line { display: block; font-style: normal; color: var(--mint); font-size: 0.92em; }
-.dub-result { margin-top: 0.7rem; }
-.dub-result p { margin: 0 0 0.45rem; }
-.dub-issues summary { cursor: pointer; color: var(--text-2); }
-.dub-issues ul { margin: 0.45rem 0 0; padding-left: 1.2rem; color: var(--text-2); font-size: 0.92rem; }
 .rows-providers li { flex-wrap: wrap; align-items: flex-start; }
 .rows-providers .facts { margin: 0.6rem 0 0; width: 100%; }
 
@@ -775,7 +768,7 @@ video::cue(.tr) { color: #ffe08a; }
   .live-pill { display: none; }
   .rail nav[aria-label='Menu utama'] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .rail nav[aria-label='Menu utama'] a { font-size: 0.76rem; min-height: 60px; }
-  .glass-panel, .block, .url-form, .tp, .tr-panel, .dub-panel { padding: 1rem; border-radius: 18px; }
+  .glass-panel, .block, .url-form, .tp, .tr-panel { padding: 1rem; border-radius: 18px; }
   .rows { padding: 0.25rem 0.85rem; border-radius: 18px; }
   .row-main { flex-basis: 180px; }
   .status-tile { padding: 0.7rem; gap: 0.55rem; }

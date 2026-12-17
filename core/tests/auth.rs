@@ -26,7 +26,7 @@ async fn api_is_protected_when_password_is_set() {
         let (s, _, _) = send(&e.app, get(uri)).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED, "{uri} harus butuh login");
     }
-    let (s, _, _) = send(&e.app, json_req("PUT", "/api/settings", settings(true, false, "both", "id"))).await;
+    let (s, _, _) = send(&e.app, json_req("PUT", "/api/settings", settings(true, "both", "id"))).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, _, _) = send(&e.app, Request::post("/api/tus").header("tus-resumable", "1.0.0").header("upload-length", "10").body(Body::empty()).unwrap()).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);

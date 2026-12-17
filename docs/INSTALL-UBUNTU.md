@@ -24,7 +24,7 @@ resmi, atau rilis publik — aplikasi dibangun dari sumber.
   `THIRD_PARTY_NOTICES.md`.
 - Python 3.9+ hanya bila memakai worker transkripsi/NLLB.
 - Opsional dan disiapkan sendiri: yt-dlp, whisper.cpp (`whisper-cli` + model ggml),
-  llama.cpp (`llama-server` + model GGUF), Ollama, LibreTranslate, worker TTS operator.
+  llama.cpp (`llama-server` + model GGUF), Ollama, LibreTranslate.
   Proyek tidak membundel atau mengunduh model apa pun secara diam-diam; pengecualian yang
   dinyatakan terang-terangan di skrip: jalur faster-whisper dan NLLB memasang virtualenv
   dan mengunduh model saat pertama dijalankan.
@@ -69,20 +69,23 @@ Semua worker loopback; jangan membuka port worker ke jaringan.
 | NLLB | `127.0.0.1:8082` | `./scripts/translator.sh nllb` |
 | Ollama | `127.0.0.1:11434` | `ollama serve` (sendiri) |
 | LibreTranslate | `127.0.0.1:5000` | sendiri |
-| TTS `local`/`local2` | **tidak ada bawaan** — URL wajib diisi operator (contoh di `.env.example` memakai 8770/8771, itu hanya contoh) | worker operator |
 
 Transkripsi: `./scripts/engine.sh` (whisper.cpp bawaan, wajib `GENVORA_WHISPERCPP_MODEL`;
 `FAKE=1` untuk mesin palsu tanpa model; `GENVORA_WHISPER_BACKEND=faster-whisper` untuk
 cadangan). Folder storage/audio mesin harus sama dengan backend. Terjemahan mati tanpa
-konfigurasi; lihat `providers/translation/README.md` dan `.env.example`. Dubbing mati tanpa
-provider TTS; `mock` hanya nada sinus tiruan, bukan suara, dan suara natural belum
-terkonfigurasi di proyek ini.
+konfigurasi; lihat `providers/translation/README.md` dan `.env.example`. Sejak v0.12.0
+tidak ada TTS/dubbing: variabel `GENVORA_TTS_*` lama di `.env` diabaikan (peringatan hanya
+menyebut nama variabel, tidak pernah nilainya) dan boleh dihapus manual nanti — itu bukan
+langkah pemasangan wajib, dan tidak ada terminal yang hilang karena worker TTS memang
+tidak pernah wajib.
 
 ## Memasang pembaruan (patch)
 
 Alur yang dipakai pemilik: cadangkan `storage/` dulu (`docs/BACKUP-RESTORE.md`), pastikan
 pohon bersih, `git apply --check` sebelum `git apply`, lalu `./scripts/test.sh`, baru stage
-dan commit sendiri. Untuk v0.7 khusus: tidak ada migrasi database, tetapi **semua sesi lama
+dan commit sendiri. Untuk v0.12.0 (hapus TTS/dubbing): tidak ada migrasi database, data
+dubbing lama tidak dihapus diam-diam (inert, lihat `docs/DECISIONS.md` #60), dan modul
+GenVora-Cloud tetap v1.0.0 sehingga tidak perlu dipasang ulang. Untuk v0.7 khusus: tidak ada migrasi database, tetapi **semua sesi lama
 tidak berlaku lagi** — login ulang satu kali itu normal, bukan kerusakan. Bila aplikasi di
 balik reverse proxy dan tiba-tiba menjawab 403 "Host tidak diizinkan", isi
 `GENVORA_ALLOWED_HOSTS` (lihat `docs/DEPLOYMENT.md`).
@@ -93,7 +96,7 @@ balik reverse proxy dan tiba-tiba menjawab 403 "Host tidak diizinkan", isi
 - Pengaturan `.env` tidak berlaku: backend dijalankan langsung tanpa skrip — ekspor
   variabelnya, atau jalankan lewat `dev.sh`.
 - Mesin transkripsi "folder audio berbeda": samakan `GENVORA_STORAGE_DIR` backend dan mesin.
-- Terjemahan/TTS "belum dikonfigurasi": memang mati secara bawaan; isi provider di `.env`
+- Terjemahan "belum dikonfigurasi": memang mati secara bawaan; isi provider di `.env`
   dan jalankan mesinnya. Halaman Provider menampilkan health tiap provider.
 - Impor tautan gagal dari situs tertentu: wajar, yt-dlp perlu diperbarui dan situs berubah;
   fitur opt-in (`GENVORA_YTDLP_ENABLED=1`) dan wajib konfirmasi hak.

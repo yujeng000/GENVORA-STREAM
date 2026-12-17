@@ -34,9 +34,6 @@ impl std::fmt::Debug for Secret {
 
 /// Id provider terjemahan yang dikenal (v0.6: tidak ada provider baru).
 pub const TRANSLATION_IDS: [&str; 5] = ["hymt3", "nllb", "ollama", "libretranslate", "mock"];
-/// Id provider TTS yang dikenal. `local2` adalah instans kedua adapter worker
-/// HTTP yang sama (worker/suara lain milik operator), bukan engine baru.
-pub const TTS_IDS: [&str; 3] = ["local", "local2", "mock"];
 
 /// Konfigurasi satu provider terjemahan dalam rantai.
 #[derive(Clone, Debug)]
@@ -115,77 +112,6 @@ impl TranslationConfig {
     }
 }
 
-/// Konfigurasi satu provider TTS dalam rantai.
-#[derive(Clone, Debug)]
-pub struct TtsProviderConfig {
-    pub id: String,
-    pub url: Option<String>,
-    pub api_key: Option<Secret>,
-    pub timeout_secs: u64,
-    pub allow_remote: bool,
-    pub env_prefix: String,
-}
-
-impl TtsProviderConfig {
-    pub fn new(id: &str) -> Self {
-        Self { id: id.into(), url: None, api_key: None, timeout_secs: 60, allow_remote: false, env_prefix: "GENVORA_TTS".into() }
-    }
-}
-
-/// Konfigurasi TTS/dubbing. Bentuk tunggal lama (v0.5) dan rantai v0.6 saling
-/// eksklusif; `voice` tetap global untuk seluruh rantai.
-#[derive(Clone, Debug)]
-pub struct TtsConfig {
-    /// `mock` (nada tiruan, bukan suara) atau `local` (worker HTTP operator).
-    pub provider: Option<String>,
-    pub url: Option<String>,
-    pub api_key: Option<Secret>,
-    pub timeout_secs: u64,
-    /// Izinkan worker di host non-loopback (teks terjemahan dikirim lewat jaringan).
-    pub allow_remote: bool,
-    /// Suara bawaan bila permintaan dubbing tidak memilih suara.
-    pub voice: Option<String>,
-    /// Rantai terurut dari `GENVORA_TTS_PROVIDERS` (mis. `local,local2`).
-    pub providers: Vec<TtsProviderConfig>,
-    /// Retry per panggilan khusus galat `Unavailable` (0..=3, bawaan 1).
-    pub retries: u32,
-}
-
-impl Default for TtsConfig {
-    fn default() -> Self {
-        Self { provider: None, url: None, api_key: None, timeout_secs: 60, allow_remote: false, voice: None, providers: vec![], retries: 1 }
-    }
-}
-
-impl TtsConfig {
-    pub fn resolved(&self) -> Result<Vec<TtsProviderConfig>, String> {
-        if self.provider.is_some() && !self.providers.is_empty() {
-            return Err("GENVORA_TTS_PROVIDER dan GENVORA_TTS_PROVIDERS tidak boleh diisi bersamaan; pilih satu".into());
-        }
-        let mut chain = if !self.providers.is_empty() {
-            self.providers.clone()
-        } else {
-            match &self.provider {
-                None => vec![],
-                Some(id) => vec![TtsProviderConfig {
-                    id: id.clone(),
-                    url: self.url.clone(),
-                    api_key: self.api_key.clone(),
-                    timeout_secs: self.timeout_secs,
-                    allow_remote: self.allow_remote,
-                    env_prefix: "GENVORA_TTS".into(),
-                }],
-            }
-        };
-        for c in &mut chain {
-            c.id = c.id.trim().to_ascii_lowercase();
-            c.timeout_secs = c.timeout_secs.clamp(1, 600);
-        }
-        validate_ids(&chain.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), &TTS_IDS, "GENVORA_TTS_PROVIDER(S)", "local, local2; mock hanya untuk pengujian")?;
-        Ok(chain)
-    }
-}
-
 fn validate_ids(ids: &[String], known: &[&str], var: &str, choices: &str) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for id in ids {
@@ -249,6 +175,41 @@ pub fn provider_retry_backoff_ms(get: EnvGetter) -> Result<u64, String> {
     Ok(env_num(get, "GENVORA_PROVIDER_RETRY_BACKOFF_MS")?.unwrap_or(1000).clamp(0, 10_000))
 }
 
+/// Variabel `GENVORA_TTS_*` dari versi sebelum v0.12.0. Fiturnya sudah
+/// dihapus; variabel lama diabaikan sepenuhnya (termasuk yang dulu invalid,
+/// konflik, atau berisi API key) agar `.env` lama tidak menggagalkan start
+/// dan tidak memicu panggilan jaringan apa pun.
+pub const LEGACY_TTS_ENV_VARS: [&str; 20] = [
+    "GENVORA_TTS_PROVIDER", "GENVORA_TTS_PROVIDERS", "GENVORA_TTS_URL", "GENVORA_TTS_API_KEY",
+    "GENVORA_TTS_TIMEOUT_SECS", "GENVORA_TTS_VOICE", "GENVORA_TTS_ALLOW_REMOTE", "GENVORA_TTS_RETRIES",
+    "GENVORA_TTS_LOCAL_URL", "GENVORA_TTS_LOCAL_API_KEY", "GENVORA_TTS_LOCAL_TIMEOUT_SECS", "GENVORA_TTS_LOCAL_ALLOW_REMOTE",
+    "GENVORA_TTS_LOCAL2_URL", "GENVORA_TTS_LOCAL2_API_KEY", "GENVORA_TTS_LOCAL2_TIMEOUT_SECS", "GENVORA_TTS_LOCAL2_ALLOW_REMOTE",
+    "GENVORA_TTS_MOCK_URL", "GENVORA_TTS_MOCK_API_KEY", "GENVORA_TTS_MOCK_TIMEOUT_SECS", "GENVORA_TTS_MOCK_ALLOW_REMOTE",
+];
+
+/// Nama variabel lama yang terisi (nilai tidak pernah dibaca lebih jauh).
+pub fn legacy_tts_env_names(get: EnvGetter) -> Vec<String> {
+    LEGACY_TTS_ENV_VARS.iter().filter(|v| env_get(get, v).is_some()).map(|v| v.to_string()).collect()
+}
+
+/// Peringatan startup: hanya menyebut nama variabel, tidak pernah nilainya.
+pub fn legacy_tts_warning(names: &[String]) -> String {
+    format!("Variabel lingkungan lama {} diabaikan sejak v0.12.0 (fiturnya sudah dihapus); boleh dihapus dari .env", names.join(", "))
+}
+
+fn warn_legacy_tts_env(get: EnvGetter, extra_names: &[String]) {
+    let mut names = legacy_tts_env_names(get);
+    for n in extra_names {
+        if !names.contains(n) {
+            names.push(n.clone());
+        }
+    }
+    names.sort();
+    if !names.is_empty() {
+        tracing::warn!("{}", legacy_tts_warning(&names));
+    }
+}
+
 pub fn translation_from_env(get: EnvGetter) -> Result<TranslationConfig, String> {
     let retries = env_num(get, "GENVORA_TRANSLATION_RETRIES")?.unwrap_or(1).clamp(0, 3) as u32;
     let timeout_secs = env_num(get, "GENVORA_TRANSLATION_TIMEOUT_SECS")?.unwrap_or(30).clamp(1, 300);
@@ -298,52 +259,6 @@ pub fn translation_from_env(get: EnvGetter) -> Result<TranslationConfig, String>
     Ok(TranslationConfig { timeout_secs, providers, retries, ..Default::default() })
 }
 
-pub fn tts_from_env(get: EnvGetter) -> Result<TtsConfig, String> {
-    let retries = env_num(get, "GENVORA_TTS_RETRIES")?.unwrap_or(1).clamp(0, 3) as u32;
-    let timeout_secs = env_num(get, "GENVORA_TTS_TIMEOUT_SECS")?.unwrap_or(60).clamp(1, 600);
-    let voice = env_get(get, "GENVORA_TTS_VOICE").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    let Some(raw) = get("GENVORA_TTS_PROVIDERS") else {
-        reject_per_provider_vars(get, "GENVORA_TTS", &TTS_IDS, &["URL", "API_KEY", "TIMEOUT_SECS", "ALLOW_REMOTE"])?;
-        return Ok(TtsConfig {
-            provider: env_get(get, "GENVORA_TTS_PROVIDER").map(|p| p.trim().to_ascii_lowercase()).filter(|p| p != "off" && p != "none"),
-            url: env_get(get, "GENVORA_TTS_URL"),
-            api_key: env_get(get, "GENVORA_TTS_API_KEY").map(Secret::new),
-            timeout_secs,
-            allow_remote: env_flag(get, "GENVORA_TTS_ALLOW_REMOTE").unwrap_or(false),
-            voice,
-            providers: vec![],
-            retries,
-        });
-    };
-    if raw.trim().is_empty() {
-        return Err("GENVORA_TTS_PROVIDERS kosong; hapus variabelnya atau isi daftar provider".into());
-    }
-    if env_get(get, "GENVORA_TTS_PROVIDER").is_some() {
-        return Err("GENVORA_TTS_PROVIDER dan GENVORA_TTS_PROVIDERS tidak boleh diisi bersamaan; pilih satu".into());
-    }
-    let ids = parse_chain_ids(&raw, "GENVORA_TTS_PROVIDERS", &TTS_IDS, "local, local2; mock hanya untuk pengujian")?;
-    reject_unselected_vars(get, "GENVORA_TTS", &TTS_IDS, &["URL", "API_KEY", "TIMEOUT_SECS", "ALLOW_REMOTE"], &ids)?;
-    let legacy = ["URL", "API_KEY", "ALLOW_REMOTE"].iter().map(|f| format!("GENVORA_TTS_{f}")).filter(|v| env_get(get, v).is_some()).collect::<Vec<_>>();
-    if ids.len() > 1 && !legacy.is_empty() {
-        return Err(format!("{} ambigu untuk rantai lebih dari satu provider; pakai variabel per-provider (mis. GENVORA_TTS_LOCAL2_URL). GENVORA_TTS_VOICE dan GENVORA_TTS_TIMEOUT_SECS tetap global", legacy.join(", ")));
-    }
-    let single = ids.len() == 1;
-    let mut providers = Vec::new();
-    for id in ids {
-        let prefix = format!("GENVORA_TTS_{}", id.to_ascii_uppercase());
-        let field = |f: &str| env_get(get, &format!("{prefix}_{f}")).or_else(|| single.then(|| env_get(get, &format!("GENVORA_TTS_{f}"))).flatten());
-        providers.push(TtsProviderConfig {
-            id,
-            url: field("URL"),
-            api_key: field("API_KEY").map(Secret::new),
-            timeout_secs: env_num(get, &format!("{prefix}_TIMEOUT_SECS"))?.unwrap_or(timeout_secs).clamp(1, 600),
-            allow_remote: env_flag(get, &format!("{prefix}_ALLOW_REMOTE")).or_else(|| single.then(|| env_flag(get, "GENVORA_TTS_ALLOW_REMOTE")).flatten()).unwrap_or(false),
-            env_prefix: prefix,
-        });
-    }
-    Ok(TtsConfig { timeout_secs, voice, providers, retries, ..Default::default() })
-}
-
 #[derive(Clone, Debug)]
 pub struct Config {
     pub bind: SocketAddr,
@@ -378,7 +293,6 @@ pub struct Config {
     /// Hanya untuk pengembangan/test: izinkan URL loopback/privat.
     pub allow_private_urls: bool,
     pub translation: TranslationConfig,
-    pub tts: TtsConfig,
     /// Jeda basis antar retry provider (ms, digandakan tiap retry; 0..=10000).
     pub provider_retry_backoff_ms: u64,
     /// URL modul cloud loopback (v0.10). None = mati, bawaan.
@@ -412,7 +326,6 @@ impl Config {
             import_max_height: 1080,
             allow_private_urls: false,
             translation: TranslationConfig::default(),
-            tts: TtsConfig::default(),
             provider_retry_backoff_ms: 1000,
             cloud_url: None,
             cloud_token: None,
@@ -420,7 +333,19 @@ impl Config {
     }
 
     pub fn from_env() -> Result<Self, String> {
-        let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        // Nama variabel lama di luar daftar yang dikenal pun diperingatkan
+        // (hanya namanya yang dikumpulkan, nilainya tidak disimpan).
+        let extra_legacy: Vec<String> = std::env::vars_os()
+            .filter_map(|(k, v)| {
+                let k = k.to_str()?;
+                (k.starts_with("GENVORA_TTS_") && !v.to_string_lossy().trim().is_empty()).then(|| k.to_string())
+            })
+            .collect();
+        Self::from_env_with(&|k| std::env::var(k).ok(), &extra_legacy)
+    }
+
+    fn from_env_with(raw_env: EnvGetter, extra_legacy_names: &[String]) -> Result<Self, String> {
+        let get = |k: &str| raw_env(k).filter(|v| !v.trim().is_empty());
         let flag = |k: &str, default: bool| get(k).map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(default);
         let num = |k: &str| -> Result<Option<u64>, String> {
             get(k).map(|v| v.parse::<u64>().map_err(|_| format!("{k} harus angka"))).transpose()
@@ -485,12 +410,9 @@ impl Config {
         c.import_max_minutes = num("GENVORA_IMPORT_MAX_MINUTES")?.unwrap_or(180).clamp(1, 24 * 60);
         c.import_max_height = num("GENVORA_IMPORT_MAX_HEIGHT")?.unwrap_or(1080).clamp(144, 4320) as u32;
         c.allow_private_urls = flag("GENVORA_ALLOW_PRIVATE_URLS", false);
-        let raw_env = |k: &str| std::env::var(k).ok();
-        c.provider_retry_backoff_ms = provider_retry_backoff_ms(&raw_env)?;
-        c.translation = translation_from_env(&raw_env)?;
+        c.provider_retry_backoff_ms = provider_retry_backoff_ms(raw_env)?;
+        c.translation = translation_from_env(raw_env)?;
         crate::translation::build_chain(&c.translation)?; // gagal cepat bila konfigurasi salah
-        c.tts = tts_from_env(&raw_env)?;
-        crate::tts::build_chain(&c.tts)?; // gagal cepat bila konfigurasi salah
         c.cloud_url = match get("GENVORA_CLOUD_URL").as_deref() {
             None | Some("off") | Some("none") => None,
             Some(u) => Some(u.to_string()),
@@ -499,6 +421,7 @@ impl Config {
         if let Some(u) = &c.cloud_url {
             crate::cloud::CloudClient::from_url(u, None)?;
         }
+        warn_legacy_tts_env(raw_env, extra_legacy_names);
         Ok(c)
     }
 }
@@ -537,9 +460,6 @@ mod tests {
             let g = getter(&[("GENVORA_TRANSLATION_PROVIDER", off)]);
             assert!(translation_from_env(&g).unwrap().resolved().unwrap().is_empty(), "{off:?}");
         }
-        let g = getter(&[("GENVORA_TTS_PROVIDER", "local"), ("GENVORA_TTS_URL", "http://127.0.0.1:8770"), ("GENVORA_TTS_VOICE", "suara")]);
-        let c = tts_from_env(&g).unwrap();
-        assert_eq!((c.resolved().unwrap()[0].id.as_str(), c.voice.as_deref(), c.timeout_secs), ("local", Some("suara"), 60));
     }
 
     #[test]
@@ -564,20 +484,6 @@ mod tests {
         assert_eq!((chain[0].timeout_secs, chain[0].model.as_deref(), chain[0].allow_remote), (90, Some("hy"), false), "timeout lama = bawaan rantai");
         assert_eq!((chain[1].timeout_secs, chain[1].allow_remote, chain[1].env_prefix.as_str()), (10, true, "GENVORA_TRANSLATION_NLLB"));
         assert!(crate::translation::build_chain(&c).unwrap().is_some());
-
-        let g = getter(&[
-            ("GENVORA_TTS_PROVIDERS", "local,local2"),
-            ("GENVORA_TTS_LOCAL_URL", "http://127.0.0.1:8770"),
-            ("GENVORA_TTS_LOCAL2_URL", "http://127.0.0.1:8771"),
-            ("GENVORA_TTS_LOCAL2_TIMEOUT_SECS", "5"),
-            ("GENVORA_TTS_VOICE", "suara-global"),
-            ("GENVORA_TTS_RETRIES", "0"),
-        ]);
-        let c = tts_from_env(&g).unwrap();
-        assert_eq!((c.voice.as_deref(), c.retries), (Some("suara-global"), 0), "suara tetap global");
-        let nodes = crate::tts::build_chain(&c).unwrap().unwrap();
-        assert_eq!(nodes.iter().map(|n| n.info().id.as_str()).collect::<Vec<_>>(), ["local", "local2"]);
-        assert_eq!(nodes[1].timeout(), std::time::Duration::from_secs(5));
 
         // Rantai satu lewat PROVIDERS: per-provider menang, env lama mengisi sisanya.
         let g = getter(&[
@@ -609,25 +515,40 @@ mod tests {
         for (i, pairs) in cases.iter().enumerate() {
             assert!(translation_from_env(&getter(pairs)).is_err(), "kasus terjemahan {i} harus ditolak: {pairs:?}");
         }
-        let cases: Vec<Vec<(&str, &str)>> = vec![
-            vec![("GENVORA_TTS_PROVIDER", "local"), ("GENVORA_TTS_PROVIDERS", "local2")],
-            vec![("GENVORA_TTS_PROVIDERS", "local,local")],
-            vec![("GENVORA_TTS_PROVIDERS", "local,cloud")],
-            vec![("GENVORA_TTS_PROVIDERS", "")],
-            vec![("GENVORA_TTS_PROVIDERS", "mock,local")],
-            vec![("GENVORA_TTS_PROVIDERS", "local,local2"), ("GENVORA_TTS_URL", "http://127.0.0.1:8770")],
-            vec![("GENVORA_TTS_LOCAL2_URL", "http://127.0.0.1:8771")],
-        ];
-        for (i, pairs) in cases.iter().enumerate() {
-            assert!(tts_from_env(&getter(pairs)).is_err(), "kasus TTS {i} harus ditolak: {pairs:?}");
-        }
         // Kesalahan per-provider menyebut variabelnya sendiri.
-        let g = getter(&[("GENVORA_TTS_PROVIDERS", "local,local2"), ("GENVORA_TTS_LOCAL_URL", "http://127.0.0.1:8770")]);
-        let e = crate::tts::build_chain(&tts_from_env(&g).unwrap()).err().unwrap();
-        assert!(e.contains("GENVORA_TTS_LOCAL2_URL"), "{e}");
         let g = getter(&[("GENVORA_TRANSLATION_PROVIDERS", "hymt3,ollama")]);
         let e = crate::translation::build_chain(&translation_from_env(&g).unwrap()).err().unwrap();
         assert!(e.contains("GENVORA_TRANSLATION_OLLAMA_MODEL"), "{e}");
+    }
+
+    #[test]
+    fn legacy_tts_env_is_ignored_and_warning_never_contains_values() {
+        // Semua bentuk yang dulu invalid/konflik sekaligus, termasuk API key:
+        // start tidak boleh gagal dan tidak ada yang diparsing.
+        let g = getter(&[
+            ("GENVORA_TTS_PROVIDER", "cloud-asing"),
+            ("GENVORA_TTS_PROVIDERS", "local,local"),
+            ("GENVORA_TTS_TIMEOUT_SECS", "bukan-angka"),
+            ("GENVORA_TTS_RETRIES", "-9"),
+            ("GENVORA_TTS_API_KEY", "RAHASIA-TTS-123"),
+            ("GENVORA_TTS_LOCAL2_URL", "http://10.0.0.9:8771/rahasia"),
+            ("GENVORA_TTS_VOICE", ""),
+        ]);
+        let names = legacy_tts_env_names(&g);
+        assert_eq!(
+            names,
+            ["GENVORA_TTS_PROVIDER", "GENVORA_TTS_PROVIDERS", "GENVORA_TTS_API_KEY", "GENVORA_TTS_TIMEOUT_SECS", "GENVORA_TTS_RETRIES", "GENVORA_TTS_LOCAL2_URL"],
+            "hanya yang terisi; yang kosong tidak diperingatkan"
+        );
+        let warning = legacy_tts_warning(&names);
+        for name in &names {
+            assert!(warning.contains(name.as_str()), "{warning}");
+        }
+        for value in ["cloud-asing", "RAHASIA-TTS-123", "10.0.0.9", "bukan-angka"] {
+            assert!(!warning.contains(value), "peringatan tidak boleh memuat nilai: {warning}");
+        }
+        assert!(Config::from_env_with(&g, &[]).is_ok(), "env lama invalid tidak menggagalkan start");
+        assert!(legacy_tts_env_names(&getter(&[])).is_empty());
     }
 
     #[test]
@@ -635,6 +556,6 @@ mod tests {
         let mut c = Config::local("./storage".into());
         c.password = Some("kata-sandi-kuat".into());
         assert!(!format!("{c:?}").contains("kata-sandi-kuat"));
-        assert_eq!((c.translation.retries, c.tts.retries, c.provider_retry_backoff_ms), (1, 1, 1000));
+        assert_eq!((c.translation.retries, c.provider_retry_backoff_ms), (1, 1000));
     }
 }

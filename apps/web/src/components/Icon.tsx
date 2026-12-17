@@ -19,7 +19,6 @@ export type IconName =
   | 'link'
   | 'transcribe'
   | 'translate'
-  | 'dub'
   | 'play'
   | 'check'
   | 'alert'
@@ -105,12 +104,6 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="8.5" />
       <path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.3 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.3-3.6-8.5s1.2-6.1 3.6-8.5z" />
-    </>
-  ),
-  dub: (
-    <>
-      <rect x="9" y="3.5" width="6" height="11" rx="3" />
-      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
     </>
   ),
   play: <path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none" />,

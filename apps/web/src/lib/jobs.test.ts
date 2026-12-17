@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeCount, hostOf, importUrlOf, jobPageQuery, KIND_LABEL, latestJobFor, mergeJobList, needsRefresh, needsTranscriptRefresh, pageInfo, progressLabel, sortJobsForQueue, upsertJob } from './jobs';
+import { activeCount, hostOf, importUrlOf, JOB_KINDS, jobPageQuery, KIND_LABEL, latestJobFor, mergeJobList, needsRefresh, needsTranscriptRefresh, pageInfo, progressLabel, sortJobsForQueue, upsertJob } from './jobs';
 import type { Job, MediaRecord } from '../types';
 
 const job = (o: Partial<Job>): Job => ({
@@ -68,24 +68,9 @@ describe('jobs', () => {
     expect(importUrlOf(job({}))).toBe('');
   });
 
-  it('label job dubbing untuk panel dan Antrean', () => {
-    expect(KIND_LABEL.dub).toBe('Dubbing');
-    expect(progressLabel(job({ kind: 'dub', status: 'running', progress: 0.426 }))).toBe('Mendubbing 43%');
-    expect(progressLabel(job({ kind: 'dub', status: 'queued' }))).toBe('Menunggu antrean');
-  });
-
-  it('latestJobFor dengan target: job dub bahasa lain tidak menimpa panel, tanpa target perilaku lama', () => {
-    const jobs = [
-      job({ id: 'dub-id', kind: 'dub', created_at: 1, status: 'failed', params: { target: 'id', voice: null } }),
-      job({ id: 'dub-en', kind: 'dub', created_at: 9, status: 'running', params: { target: 'en', voice: null } }),
-      job({ id: 'tr-en', kind: 'translate', created_at: 8, params: { source: 'en', target: 'en' } }),
-      job({ id: 'dub-rusak', kind: 'dub', created_at: 10, params: { target: 3 } }),
-    ];
-    expect(latestJobFor(jobs, 'm1', 'dub', 'id')?.id).toBe('dub-id');
-    expect(latestJobFor(jobs, 'm1', 'dub', 'en')?.id).toBe('dub-en');
-    expect(latestJobFor(jobs, 'm1', 'dub', 'ja')).toBeUndefined();
-    expect(latestJobFor(jobs, 'm1', 'translate')?.id).toBe('tr-en'); // terjemahan tidak ikut disaring
-    expect(latestJobFor(jobs, 'm1', 'dub')?.id).toBe('dub-rusak');
+  it('tidak ada jenis job dubbing di label maupun saringan Antrean', () => {
+    expect(KIND_LABEL).not.toHaveProperty('dub');
+    expect(JOB_KINDS).not.toContain('dub');
   });
 
   it('needsTranscriptRefresh hanya bila job sukses dan rekaman belum punya transkrip', () => {
@@ -128,7 +113,7 @@ describe('riwayat antrean berhalaman (v0.6)', () => {
 
   it('query halaman hanya mengirim saringan yang diisi', () => {
     expect(jobPageQuery({ status: '', kind: '' }, 0)).toBe('limit=25&offset=0');
-    expect(jobPageQuery({ status: 'failed', kind: 'dub' }, 2)).toBe('limit=25&offset=50&status=failed&kind=dub');
+    expect(jobPageQuery({ status: 'failed', kind: 'translate' }, 2)).toBe('limit=25&offset=50&status=failed&kind=translate');
     expect(jobPageQuery({ status: '', kind: '' }, -1)).toContain('offset=0');
   });
 

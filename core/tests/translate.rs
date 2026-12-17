@@ -203,12 +203,12 @@ async fn bilingual_translated_original_and_off_subtitles_follow_effective_settin
     assert!(String::from_utf8_lossy(&b).starts_with("1\n00:00:00,000 --> 00:00:03,000\nSegmen uji 1\n[id] Segmen uji 1\n\n2\n"));
 
     // global mode "off" -> default tidak menghasilkan berkas; mode eksplisit tetap bisa
-    send(&e.app, json_req("PUT", "/api/settings", settings(true, false, "off", "id"))).await;
+    send(&e.app, json_req("PUT", "/api/settings", settings(true, "off", "id"))).await;
     assert_eq!(vtt("").await.0, StatusCode::BAD_REQUEST);
     assert_eq!(vtt("?mode=original").await.0, StatusCode::OK);
 
     // translation OFF per video: default jatuh ke subtitle asli, subtitle asli tetap ada
-    send(&e.app, json_req("PUT", "/api/settings", settings(true, false, "both", "id"))).await;
+    send(&e.app, json_req("PUT", "/api/settings", settings(true, "both", "id"))).await;
     let (s, _) = {
         let (s, _, b) = send(&e.app, json_req("PUT", &format!("/api/media/{id}/settings"), json!({"translation_enabled": false}))).await;
         (s, b)
@@ -231,7 +231,7 @@ async fn translation_off_creates_no_job_and_missing_transcript_or_provider_are_r
 
     let id = media_with_transcript(&e, "c").await;
     // global OFF
-    send(&e.app, json_req("PUT", "/api/settings", settings(false, false, "both", "id"))).await;
+    send(&e.app, json_req("PUT", "/api/settings", settings(false, "both", "id"))).await;
     let (s, _, _) = send(&e.app, post(&format!("/api/media/{id}/translate"))).await;
     assert_eq!(s, StatusCode::CONFLICT);
     // per-video ON menimpa global OFF
@@ -240,7 +240,7 @@ async fn translation_off_creates_no_job_and_missing_transcript_or_provider_are_r
     assert_eq!(s, StatusCode::ACCEPTED);
     wait_until(&e.app, &id, |j| j["kind"] == "translate" && done(j)).await;
     // global ON, per-video OFF
-    send(&e.app, json_req("PUT", "/api/settings", settings(true, false, "both", "id"))).await;
+    send(&e.app, json_req("PUT", "/api/settings", settings(true, "both", "id"))).await;
     let id2 = media_with_transcript(&e, "d").await;
     send(&e.app, json_req("PUT", &format!("/api/media/{id2}/settings"), json!({"translation_enabled": false}))).await;
     let (s, _, _) = send(&e.app, post(&format!("/api/media/{id2}/translate"))).await;
@@ -270,7 +270,7 @@ async fn per_video_overrides_are_independent_persistent_and_validated() {
         async move { upload(&app, &format!("{n}.mp4"), &v).await.1["id"].as_str().unwrap().to_string() }
     };
     let (a, b, c) = (mk("a").await, mk("b").await, mk("c").await);
-    send(&e.app, json_req("PUT", "/api/settings", json!({"translation_enabled": true, "dubbing_enabled": false, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"}))).await;
+    send(&e.app, json_req("PUT", "/api/settings", json!({"translation_enabled": true, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"}))).await;
 
     let put = |id: &str, v: Value| {
         let (app, id) = (e.app.clone(), id.to_string());
@@ -292,7 +292,7 @@ async fn per_video_overrides_are_independent_persistent_and_validated() {
     assert_eq!((g["options"]["target_language"].as_str(), g["options"]["translation_enabled"].as_bool()), (Some("id"), Some(true)));
 
     // global berubah -> A ikut, B tetap English
-    send(&e.app, json_req("PUT", "/api/settings", json!({"translation_enabled": true, "dubbing_enabled": false, "subtitle_mode": "both", "target_language": "ja", "source_language": "auto"}))).await;
+    send(&e.app, json_req("PUT", "/api/settings", json!({"translation_enabled": true, "subtitle_mode": "both", "target_language": "ja", "source_language": "auto"}))).await;
     let eff = |id: &str| {
         let (app, id) = (e.app.clone(), id.to_string());
         async move { as_json(&send(&app, get(&format!("/api/media/{id}/settings"))).await.2)["effective"].clone() }
@@ -306,7 +306,7 @@ async fn per_video_overrides_are_independent_persistent_and_validated() {
         assert!(s == StatusCode::BAD_REQUEST || s == StatusCode::UNPROCESSABLE_ENTITY, "{bad} -> {s}");
     }
     assert_eq!(eff(&b).await["target_language"], "en", "request tidak valid tidak mengubah apa pun");
-    let (s, _, _) = send(&e.app, json_req("PUT", "/api/settings", json!({"translation_enabled": true, "dubbing_enabled": false, "subtitle_mode": "both", "target_language": "id", "source_language": "../x"}))).await;
+    let (s, _, _) = send(&e.app, json_req("PUT", "/api/settings", json!({"translation_enabled": true, "subtitle_mode": "both", "target_language": "id", "source_language": "../x"}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "bahasa sumber global divalidasi di backend");
     assert_eq!(send(&e.app, get("/api/media/00000000-0000-0000-0000-000000000000/settings")).await.0, StatusCode::NOT_FOUND);
 
@@ -574,12 +574,13 @@ fn openapi_documents_every_v04_route() {
     for schema in ["VideoOverrides", "VideoSettingsResponse", "Translation", "TranslatedSegment", "TranslationStatus", "TranslationInfo"] {
         assert!(spec.contains(&format!("\n    {schema}:")), "skema {schema} belum ada");
     }
-    // Enum gabungan: kelima jenis job (impor v0.3.1 + terjemahan v0.4 + dubbing v0.5) harus ada
-    // di baris JobKind, urutannya bebas.
+    // Enum gabungan jenis job yang masih dikenal harus ada di baris JobKind,
+    // urutannya bebas; kind lama yang sudah dihapus tidak boleh ada.
     let job_kind = spec.lines().find(|l| l.trim_start().starts_with("JobKind:")).expect("skema JobKind belum ada");
-    for kind in ["prepare_playback", "transcribe", "import_url", "translate", "dub"] {
+    for kind in ["prepare_playback", "transcribe", "import_url", "translate", "import_cloud"] {
         assert!(job_kind.contains(kind), "enum JobKind belum memuat {kind}: {job_kind}");
     }
+    assert!(!job_kind.contains("\"dub\""), "kind lama harus hilang: {job_kind}");
 }
 
 #[tokio::test]

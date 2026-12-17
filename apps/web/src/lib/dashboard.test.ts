@@ -20,7 +20,6 @@ const media = (o: Partial<MediaRecord> = {}): MediaRecord => ({
   transcript: null,
   overrides: null,
   translations: [],
-  dubbings: [],
   ...o,
 });
 
@@ -54,7 +53,6 @@ describe('job fokus dan orb', () => {
       ['prepare_playback', 'Mengonversi 37%'],
       ['transcribe', 'Mentranskripsi 37%'],
       ['translate', 'Menerjemahkan 37%'],
-      ['dub', 'Mendubbing 37%'],
     ];
     for (const [kind, label] of cases) {
       const state = orbState([job({ kind, status: 'running', progress: 0.374 })], true, 100);
@@ -72,7 +70,6 @@ describe('job fokus dan orb', () => {
     const done = job({ status: 'succeeded', updated_at: 100, progress: 1 });
     expect(orbState([done], true, 100 + TERMINAL_WINDOW_SECS)).toMatchObject({ phase: 'succeeded', percent: null, label: 'Transkripsi · Selesai' });
     expect(orbState([done], true, 101 + TERMINAL_WINDOW_SECS).phase).toBe('idle');
-    expect(orbState([job({ kind: 'dub', status: 'failed', updated_at: 100 })], true, 110).label).toBe('Dubbing · Gagal');
     expect(orbState([job({ kind: 'import_url', status: 'cancelled', updated_at: 100 })], true, 110).label).toBe('Impor dari tautan · Dibatalkan');
     // Yang terakhir berubah menang, bukan yang terakhir dibuat.
     const jobs = [job({ id: 'dibuat-baru', status: 'failed', created_at: 90, updated_at: 95 }), job({ id: 'selesai-baru', status: 'succeeded', created_at: 1, updated_at: 99 })];
@@ -123,14 +120,8 @@ describe('aktivitas dan ringkasan media', () => {
     const lengkap = media({
       transcript: { language: 'en', segment_count: 4, duration: 90, model: 'uji', created_at: 1 },
       translations: [{ source_language: 'en', target_language: 'id', provider: 'uji', providers: [], segment_count: 4, translated_count: 4, failed_count: 0, updated_at: 2 }],
-      dubbings: [
-        {
-          target_language: 'id', provider: 'uji', providers: [], provider_kind: 'mock', voice: null, segment_count: 4, dubbed_count: 4,
-          failed_count: 0, unsyncable_count: 0, skipped_count: 0, pending_count: 0, has_track: true, track_duration_secs: 90, updated_at: 3,
-        },
-      ],
     });
-    expect(mediaStatusLabel(lengkap, job({ status: 'succeeded' }))).toBe('Transkrip en · Terjemahan id · Dubbing id');
+    expect(mediaStatusLabel(lengkap, job({ status: 'succeeded' }))).toBe('Transkrip en · Terjemahan id');
   });
 
   it('ringkasan hanya jumlah video dan ukuran file asli', () => {
@@ -147,12 +138,17 @@ describe('pencarian header', () => {
     expect(searchItems('   ', items)).toEqual([]);
   });
 
-  it('menemukan rute nyata dan memetakan terjemahan/dubbing ke Pustaka', () => {
+  it('menemukan rute nyata dan memetakan terjemahan ke Pustaka', () => {
     expect(searchItems('antrean', items).map((r) => r.to)).toContain('/queue');
-    const dub = searchItems('dubbing', items).find((r) => r.label === 'Dubbing per video');
-    expect(dub?.to).toBe('/library');
-    expect(dub?.hint).toContain('Pustaka');
+    const tr = searchItems('terjemahan', items).find((r) => r.label === 'Terjemahan per video');
+    expect(tr?.to).toBe('/library');
+    expect(tr?.hint).toContain('Pustaka');
     expect(searchItems('transcribe', items).map((r) => r.to)).toContain('/subtitles');
+  });
+
+  it('pencarian dubbing/TTS tidak menawarkan fitur yang sudah dihapus', () => {
+    expect(searchItems('dubbing', items)).toEqual([]);
+    expect(searchItems('tts', items)).toEqual([]);
   });
 
   it('menemukan judul media tanpa peka huruf besar dan menautkan ke video', () => {

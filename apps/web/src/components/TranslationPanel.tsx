@@ -56,7 +56,7 @@ export function TranslationPanel({ rec, settings, provider, job, translation: gi
           {hasOverrides(overrides) && <span className="chip" data-status="custom"> pengaturan khusus video</span>}
         </span>
         {hasOverrides(overrides) && (
-          <button className="btn" disabled={saving} onClick={() => onSave({ translation_enabled: null, dubbing_enabled: null, source_language: null, target_language: null, subtitle_mode: null })}>
+          <button className="btn" disabled={saving} onClick={() => onSave({ translation_enabled: null, source_language: null, target_language: null, subtitle_mode: null })}>
             Ikuti global
           </button>
         )}

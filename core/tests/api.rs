@@ -16,25 +16,26 @@ async fn health_is_ok_and_reports_features() {
 }
 
 #[tokio::test]
-async fn translation_and_dubbing_toggles_persist_and_cascade() {
+async fn translation_toggle_persists_and_cascades_to_subtitle_mode() {
     let e = env().await;
     let (_, _, b) = send(&e.app, get("/api/settings")).await;
     assert_eq!(as_json(&b)["effective"]["playback_mode"], "subtitled");
 
-    let (s, _, b) = send(&e.app, json_req("PUT", "/api/settings", settings(true, true, "both", "id"))).await;
+    let (s, _, b) = send(&e.app, json_req("PUT", "/api/settings", settings(true, "both", "id"))).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(as_json(&b)["effective"]["playback_mode"], "dubbed");
+    assert_eq!(as_json(&b)["effective"]["playback_mode"], "subtitled");
 
-    let (_, _, b) = send(&e.app, json_req("PUT", "/api/settings", settings(false, true, "both", "id"))).await;
+    let (_, _, b) = send(&e.app, json_req("PUT", "/api/settings", settings(false, "both", "id"))).await;
     let v = as_json(&b);
-    assert_eq!(v["options"]["dubbing_enabled"], true);
-    assert_eq!(v["effective"]["dubbing_enabled"], false);
+    assert_eq!(v["options"]["translation_enabled"], false);
+    assert_eq!(v["effective"]["subtitle_mode"], "original");
     assert_eq!(v["effective"]["playback_mode"], "original");
+    assert!(!v.to_string().contains("dubbing"), "field lama tidak diekspos: {v}");
 
-    let (_, _, b) = send(&e.app, json_req("PUT", "/api/settings", settings(true, false, "off", "../x"))).await;
+    let (_, _, b) = send(&e.app, json_req("PUT", "/api/settings", settings(true, "off", "../x"))).await;
     assert_eq!(as_json(&b)["options"]["target_language"], "id");
 
-    let (s, _, _) = send(&e.app, json_req("PUT", "/api/settings", settings(true, false, "bogus", "id"))).await;
+    let (s, _, _) = send(&e.app, json_req("PUT", "/api/settings", settings(true, "bogus", "id"))).await;
     assert!(s.is_client_error());
 }
 
@@ -120,9 +121,16 @@ async fn openapi_documents_every_route() {
         "/api/jobs/{id}/retry", "/api/events", "/api/relay", "/api/relay/{id}/x",
         "/api/media/{id}/settings", "/api/media/{id}/translate", "/api/media/{id}/translation",
         "/api/media/{id}/subtitle.vtt", "/api/media/{id}/subtitle.srt", "/api/translation",
-        "/api/media/{id}/dub", "/api/media/{id}/dubbing", "/api/media/{id}/dubbing/audio", "/api/tts",
+        "/api/providers", "/api/providers/history",
     ] {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");
+    }
+    // Rute dan skema fitur yang dihapus v0.12.0 tidak boleh terdokumentasi lagi.
+    for path in ["/api/media/{id}/dub", "/api/media/{id}/dubbing", "/api/media/{id}/dubbing/audio", "/api/tts"] {
+        assert!(!spec.contains(&format!("\n  {path}:")), "OpenAPI masih mendokumentasikan rute lama {path}");
+    }
+    for schema in ["TtsStatus", "TtsProviderInfo", "TtsProviderStatus", "Dubbing", "DubbingInfo", "DubbedSegment", "DubbedSegmentStatus"] {
+        assert!(!spec.contains(&format!("\n    {schema}:")), "OpenAPI masih memuat skema lama {schema}");
     }
 }
 

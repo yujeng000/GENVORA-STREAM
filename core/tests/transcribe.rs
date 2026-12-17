@@ -189,7 +189,7 @@ async fn auto_transcribe_respects_subtitle_setting() {
     assert_eq!(wait_until(&e.app, &id, done).await["status"], "succeeded", "job dibuat otomatis tanpa POST");
 
     // subtitle dimatikan pengguna -> tidak ada job otomatis
-    send(&e.app, json_req("PUT", "/api/settings", settings(true, false, "off", "id"))).await;
+    send(&e.app, json_req("PUT", "/api/settings", settings(true, "off", "id"))).await;
     let (_, rec2) = upload(&e.app, "tanpa.mp4", &make_clip(&e.dir.join("fx"), "t.mp4", 2, true)).await;
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     let (_, _, b) = send(&e.app, get("/api/jobs")).await;

@@ -8,14 +8,20 @@ terminal sengaja dibuang agar `.env` serta `storage/` pribadi tidak tersentuh.
 
 Yang dibuktikan adalah alur pengguna utama pada Chromium desktop dengan bahan
 lokal deterministik (MP4/MKV/HLS dibuat FFmpeg; transkripsi fake; terjemahan
-dan TTS mock yang ditandai tiruan; yt-dlp palsu). Ini bukan bukti situs
-eksternal, model AI nyata, suara natural, Firefox/Safari, atau ponsel nyata.
+mock yang ditandai tiruan; yt-dlp palsu). Ini bukan bukti situs
+eksternal, model AI nyata, Firefox/Safari, atau ponsel nyata.
 
 ## Cakupan
 
-- Langkah 1–17 plus 6b: saklar fitur, unggah TUS dan resume sesudah koneksi
-  diputus, konversi MKV, Antrean, URL MP4 langsung, impor tautan, transkripsi
-  dan subtitle, terjemahan mock, dubbing mock, Provider, saringan riwayat.
+- Langkah 1–17 plus 6b: saklar terjemahan (tanpa saklar/jalur dubbing), unggah
+  TUS dan resume sesudah koneksi diputus, konversi MKV, Antrean, URL MP4
+  langsung, impor tautan, transkripsi dan subtitle, terjemahan mock,
+  ketiadaan TTS/dubbing v0.12.0 (tanpa panel/saklar/toggle di halaman tontonan,
+  endpoint lama `/dub`, `/dubbing`, `/dubbing/audio`, `/api/tts` menjawab 404
+  dan tidak membuat job, UI tidak memanggil `/dubbing` atau `/api/tts` —
+  pengecualian error manifest lama sudah dihapus sehingga panggilan apa pun
+  membuat fase gagal), Provider rantai terjemahan saja, saringan riwayat
+  Antrean.
 - 18–20: HLS tanpa CORS lewat relay, MP4 lintas-origin langsung lalu relay,
   HLS langsung ber-CORS tanpa relay. Video harus benar-benar maju.
 - 21–24: job gagal lalu retry, pembatalan job berjalan, hapus media dua

@@ -1,11 +1,11 @@
 # GenVora-Stream
 ## Panduan Proyek (revisi 5)
 
-**Konsep:** AI Video Streaming, Translation & Dubbing Platform
+**Konsep:** AI Video Streaming & Translation Platform
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
 **Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Inventaris audit komponen pihak ketiga ada di [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — bukan SBOM lengkap dan bukan klaim aman-komersial; pemeriksaan sebelum rilis tetap perlu.
-**Versi saat ini:** **v0.10.0**, tahap GenVora-Cloud & TeraBox di atas v0.9 `7067887`: modul cloud mandiri Python stdlib (protokol provider cloud v1 pertama, worker loopback yang dijalankan operator, mati secara default), modul GenVora-Cloud v1.0.0 dengan unduhan terbantu resmi (pengguna login dan mengunduh sendiri di browser, modul menjemput video lokal baru), adapter TeraBox Open Platform resmi, job `import_cloud` ke Pustaka, update/rollback modul lokal, dan panel UI — tanpa migrasi database, dependensi baru, suara natural, atau rilis publik. Batas penting: **login, metadata, streaming, dan unduhan TeraBox nyata belum terverifikasi** karena kredensial aplikasi resmi tergerbang pengajuan dan proyek ini belum memilikinya; adapter Open Platform nonaktif tanpa kredensial sah operator, sedangkan alur terbantu tidak butuh kredensial aplikasi tetapi baru teruji fixture lokal, belum akun/tautan TeraBox nyata. `mock` TTS tetap nada sinus tiruan. Lihat [Status v0.10](#status-v010), `V0.10-RELEASE-NOTES.md`, `modules/genvora-cloud/README.md`.
+**Versi saat ini:** **v0.12.0**, tahap penghapusan TTS/dubbing di atas v0.10.0 `43c71e7`: panel Dubbing, saklar global/per video, toggle player Asli/Dubbing, rantai TTS di halaman Provider, endpoint TTS/dubbing, provider TTS, job `dub`, dan konfigurasi `GENVORA_TTS_*` dihapus; transkripsi, terjemahan, subtitle, Pustaka, player asli, dan GenVora-Cloud v1.0.0 dipertahankan (modul cloud tidak naik versi dan tidak perlu dipasang ulang). Tanpa migrasi database, tanpa dependensi baru, dan tanpa menghapus data dubbing lama diam-diam — data itu inert dan field JSON lamanya dipertahankan passthrough (Pilihan A, `docs/DECISIONS.md` #59–#60). Nomor v0.11.0 dilewati karena pernah dipakai Generic Media Connector yang dibatalkan dan di-rollback total. Batas penting: **login, metadata, streaming, dan unduhan TeraBox nyata belum terverifikasi** karena kredensial aplikasi resmi tergerbang pengajuan dan proyek ini belum memilikinya; adapter Open Platform nonaktif tanpa kredensial sah operator, sedangkan alur terbantu tidak butuh kredensial aplikasi tetapi baru teruji fixture lokal, belum akun/tautan TeraBox nyata. Lihat [Status v0.12](#status-v012), [Status v0.10](#status-v010), `V0.10-RELEASE-NOTES.md`, `modules/genvora-cloud/README.md`.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -36,16 +36,10 @@ FAKE=1 ./scripts/engine.sh   # mesin palsu untuk mencoba alurnya tanpa model
 
 Langkah lengkap ada di `engines/whisper/README.md`. Pengaturan disimpan di berkas `.env` (salin dari `.env.example`); `dev.sh`, `engine.sh`, dan `translator.sh` membacanya otomatis.
 
-Dubbing (v0.5) mati tanpa konfigurasi dan butuh transkrip + terjemahan yang selesai serta saklar terjemahan dan dubbing aktif:
-
-```bash
-# TIRUAN: nada sinus, BUKAN suara; hanya untuk membuktikan alur sintesis -> sinkronisasi -> pemutar
-GENVORA_TRANSLATION_PROVIDER=mock GENVORA_TTS_PROVIDER=mock ./scripts/dev.sh
-# Worker TTS HTTP milik operator sendiri (loopback; protokol di providers/tts/README.md)
-GENVORA_TTS_PROVIDER=local GENVORA_TTS_URL=http://127.0.0.1:8770 ./scripts/dev.sh
-```
-
-Lalu buka video di Pemutar, selesaikan transkripsi dan terjemahan, aktifkan dubbing, dan buat dubbing dari panel Dubbing. Variabel lain: `GENVORA_TTS_API_KEY` (opsional, hanya server), `GENVORA_TTS_VOICE`, `GENVORA_TTS_TIMEOUT_SECS`, dan `GENVORA_TTS_ALLOW_REMOTE=1` (opt-in host non-loopback; HTTP tanpa enkripsi). Lihat `.env.example`.
+Sejak v0.12.0 tidak ada TTS/dubbing. Variabel `GENVORA_TTS_*` lama di `.env` diabaikan
+(aplikasi tetap start; peringatan hanya menyebut nama variabel, tidak pernah nilainya) dan
+boleh dihapus manual nanti — itu bukan langkah wajib, dan tidak ada terminal yang hilang
+karena worker TTS memang tidak pernah wajib.
 
 Backend (`cargo run`) sendiri hanya membaca environment variable; skrip `./scripts/*.sh` memuat `.env` untuknya. Contoh dengan kata sandi:
 
@@ -71,8 +65,7 @@ Platform web modular untuk memutar video dari sumber online maupun file lokal, l
 - Menghasilkan transkrip percakapan dengan timestamp.
 - Menerjemahkan percakapan ke bahasa pilihan, terutama Bahasa Indonesia.
 - Menampilkan subtitle asli dan terjemahan bersamaan.
-- Menghasilkan audio dubbing AI dan menyinkronkannya dengan video.
-- **Mematikan terjemahan dan/atau dubbing kapan saja** (lihat bagian 5).
+- **Mematikan terjemahan kapan saja** (lihat bagian 5).
 - Menyimpan riwayat dan mengekspor subtitle atau hasil pemrosesan.
 
 Proyek ini berdiri sendiri dan tidak digabung dengan GenVora-AI.
@@ -89,7 +82,7 @@ Proyek ini berdiri sendiri dan tidak digabung dengan GenVora-AI.
 8. Mulai sebagai **modular monolith**; pisahkan service hanya bila ada kebutuhan nyata.
 9. Tidak mengasumsikan semua URL atau TeraBox dapat diekstrak.
 10. Tidak melewati DRM, autentikasi, atau pembatasan akses sumber video.
-11. **Terjemahan dan dubbing selalu opsional**: pengguna memutuskan, bukan pipeline.
+11. **Terjemahan selalu opsional**: pengguna memutuskan, bukan pipeline.
 
 ## 3. Sumber Video
 
@@ -102,7 +95,7 @@ Yang berjalan di v0.2:
 - **URL langsung dan HLS**: diputar langsung oleh browser. Server memvalidasi URL (anti-SSRF) tetapi tidak mengunduh apa pun.
 - **yt-dlp (opt-in)**: dengan `GENVORA_YTDLP_ENABLED=1` dan yt-dlp terpasang (plus FFmpeg untuk menggabung suara dan gambar), ada dua kemampuan:
   1. **Putar**: tautan halaman web dicoba diekstrak menjadi satu URL yang bisa diputar browser (hanya format yang audio+video-nya sudah menyatu, atau HLS).
-  2. **Impor ke Pustaka (v0.3.1)**: server mengunduh videonya (maks. 1080p, 180 menit, dan sesuai batas ukuran upload; semuanya dapat diatur) lalu memasukkannya ke Pustaka sebagai media biasa. Sesudah itu konversi, transkripsi, dan fitur AI berikutnya bekerja persis seperti video yang diunggah. Ini satu-satunya cara agar video dari tautan bisa ditranskripsi, diterjemahkan, dan didubbing.
+  2. **Impor ke Pustaka (v0.3.1)**: server mengunduh videonya (maks. 1080p, 180 menit, dan sesuai batas ukuran upload; semuanya dapat diatur) lalu memasukkannya ke Pustaka sebagai media biasa. Sesudah itu konversi, transkripsi, dan fitur AI berikutnya bekerja persis seperti video yang diunggah. Ini satu-satunya cara agar video dari tautan bisa ditranskripsi dan diterjemahkan.
   - Pengguna **wajib mencentang pernyataan berhak mengunduh** (API menolak tanpa `confirm_rights`). Ini pernyataan, bukan penegakan: tanggung jawab hukum tetap pada Anda, dan banyak situs (termasuk YouTube) melarang pengunduhan di ketentuan layanannya.
   - Ditolak sebelum mengunduh: siaran langsung, video lebih panjang dari batas, URL yang mengarah ke jaringan privat. Hasil unduhan divalidasi isinya (FFprobe) seperti upload. Tidak ada dukungan cookie/login, jadi video privat, berumur-terbatas, atau yang meminta verifikasi "bukan robot" akan gagal dengan pesan dari yt-dlp.
   - Situs besar sering mengubah pertahanannya sehingga yt-dlp perlu diperbarui (`pip install -U yt-dlp`). Kegagalan unduhan dari situs tertentu adalah hal yang wajar dan bukan bug aplikasi.
@@ -132,42 +125,39 @@ Pengguna memilih/menyeret file video lewat browser.
 3. Sumber online: adapter mengambil metadata dan jalur media yang sah. File lokal: Upload Manager menyimpan file asli lalu memeriksanya dengan FFprobe.
 4. Streaming/Media Engine menyiapkan pemutaran dan jalur audio.
 5. **Transkripsi (v0.3, sudah berjalan):** atas permintaan pengguna (atau otomatis bila `GENVORA_AUTO_TRANSCRIBE=1`), FFmpeg mengekstrak audio 16 kHz mono, mesin ASR lokal menghasilkan segmen dengan timestamp, dan hasilnya disimpan sebagai transkrip (tampil sebagai subtitle di pemutar, bisa diunduh SRT/VTT). **Jika terjemahan aktif (v0.4):** Translation Engine menerjemahkan tiap segmen dan Subtitle Engine menyusun subtitle asli + terjemahan.
-6. **Jika dubbing aktif (dan terjemahan aktif) (v0.5, sudah berjalan sebagai pipeline):** atas permintaan pengguna, job `dub` mensintesis tiap segmen terjemahan lewat provider TTS yang dikonfigurasi (`mock` = nada sinus tiruan, bukan suara; `local` = worker HTTP operator), Audio Sync menyesuaikan tempo per segmen (maks. 1,25x, fallback subtitle), dan hasilnya trek audio terpisah yang disinkronkan pemutar. Video hasil impor dari tautan ikut pipeline yang sama; video yang hanya di-relay/diputar langsung tidak, karena berkasnya tidak ada di Pustaka.
-7. Player menyajikan video sesuai mode yang berlaku (bagian 5).
-8. Pengguna dapat mengekspor subtitle, dan hasil video bila fitur ekspor sudah tersedia.
+6. Player menyajikan video sesuai mode yang berlaku (bagian 5).
+7. Pengguna dapat mengekspor subtitle, dan hasil video bila fitur ekspor sudah tersedia.
 
-Bila terjemahan dan dubbing keduanya mati, tahap 5–6 dilewati sepenuhnya: tidak ada job AI dan tidak ada biaya provider.
+Bila terjemahan mati, terjemahan dan subtitle terjemahan dilewati sepenuhnya: tidak ada job
+terjemahan dan tidak ada biaya provider (transkripsi tetap hanya atas permintaan pengguna).
 
-Terjemahan dan dubbing ditargetkan near-real-time berbasis segmen dan buffer, bukan tanpa jeda.
+Terjemahan ditargetkan near-real-time berbasis segmen dan buffer, bukan tanpa jeda.
 
-## 5. Mode Pemutaran dan Saklar Terjemahan/Dubbing
+## 5. Mode Pemutaran dan Saklar Terjemahan
 
 | Mode | Isi | Kapan berlaku |
 |---|---|---|
-| **Original** | Video dan audio asli | Terjemahan mati, atau subtitle terjemahan tidak dipilih dan dubbing mati |
-| **Subtitled** | Audio asli + subtitle (asli/terjemahan/keduanya) | Terjemahan aktif, dubbing mati, subtitle terjemahan dipilih |
-| **Dubbed** | Audio dubbing + subtitle pilihan | Terjemahan **dan** dubbing aktif |
+| **Original** | Video dan audio asli | Terjemahan mati, atau subtitle terjemahan tidak dipilih |
+| **Subtitled** | Audio asli + subtitle (asli/terjemahan/keduanya) | Terjemahan aktif dan subtitle terjemahan dipilih |
 
 Ekspor SRT/VTT dan ekspor video hasil proses adalah **fitur**, bukan mode pemutaran.
 
 ### Aturan saklar (sudah diimplementasikan di v0.1)
 
-- **Terjemahan** dan **Dubbing** masing-masing punya saklar di Pengaturan dan di panel "jalur" di bawah pemutar.
-- Dubbing membutuhkan terjemahan. Selama terjemahan mati, dubbing efektif ikut mati dan saklarnya terkunci.
-- **Preferensi tidak dihapus:** bila terjemahan dinyalakan lagi, pilihan dubbing sebelumnya kembali.
+- **Terjemahan** punya saklar di Pengaturan dan di panel "jalur" di bawah pemutar.
 - Subtitle "terjemahan" dan "asli + terjemahan" tidak tersedia saat terjemahan mati (efektifnya jatuh ke "asli saja").
 - Pengaturan disimpan di server (`storage/settings.json`) dan dinormalisasi oleh backend; UI hanya mencerminkan aturan yang sama (diuji di kedua sisi).
 - API: `GET/PUT /api/settings` mengembalikan `options` (preferensi) dan `effective` (nilai yang dipakai pipeline, termasuk `playback_mode`).
 - **Override per video (v0.4):** `GET/PUT/DELETE /api/media/:id/settings`. Hanya field yang diisi (terjemahan, bahasa sumber/tujuan, mode subtitle) yang menimpa global; `null` = ikuti global. Global tidak pernah berubah oleh override. Job terjemahan hanya dibuat bila terjemahan efektif aktif untuk video itu.
 
-> Mesin terjemahan ada sejak v0.4 dan pipeline dubbing sejak v0.5. Override per video kini juga mencakup dubbing (`dubbing_enabled`); dubbing efektif tetap mati bila terjemahan mati. Di Pemutar, pilihan audio Asli/Dubbing hanya menawarkan trek yang dikonfirmasi backend masih segar.
+> Mesin terjemahan ada sejak v0.4. TTS/dubbing yang dulu ada sejak v0.5 dihapus di v0.12.0 (lihat `docs/DECISIONS.md` #59–#60); data dubbing lama inert, tidak ditampilkan, dan tidak dihapus diam-diam.
 
 ## 6. Rancangan UI Web
 
 Halaman v0.1: **Beranda**, **Streaming online**, **Unggah video**, **Pustaka** (riwayat), **Pemutar** (`/watch/:id`), **Pengaturan**.
-Halaman **Subtitle** (v0.3) mendaftar semua video dengan status transkripnya; di halaman **Pemutar** ada panel transkrip (klik segmen untuk melompat, subtitle tampil di video sesuai mode di Pengaturan). Panel **Terjemahan** (v0.4) dan **Dubbing** (v0.5, termasuk pilihan audio Asli/Dubbing) ada di halaman Pemutar. Halaman **Provider** (`/providers`, v0.6) menampilkan rantai, health (cache ~5 detik), dan 50 riwayat percobaan terakhir, tanpa form rahasia dan tanpa biaya/kuota (tidak tersedia). Antrean punya saringan dan pagination.
+Halaman **Subtitle** (v0.3) mendaftar semua video dengan status transkripnya; di halaman **Pemutar** ada panel transkrip (klik segmen untuk melompat, subtitle tampil di video sesuai mode di Pengaturan). Panel **Terjemahan** (v0.4) ada di halaman Pemutar. Halaman **Provider** (`/providers`, v0.6) menampilkan rantai, health (cache ~5 detik), dan 50 riwayat percobaan terakhir, tanpa form rahasia dan tanpa biaya/kuota (tidak tersedia). Antrean punya saringan dan pagination.
 
-Elemen utama UI adalah panel jalur (audio asli / terjemahan / dubbing) bergaya mixer, tempat tiap jalur bisa dimatikan. UI responsif untuk desktop dan browser HP; tidak ada aplikasi Android native pada ruang lingkup awal.
+Elemen utama UI adalah panel jalur (audio asli / terjemahan) bergaya mixer, tempat jalur terjemahan bisa dimatikan. UI responsif untuk desktop dan browser HP; tidak ada aplikasi Android native pada ruang lingkup awal.
 
 ## 7. Arsitektur Modul
 
@@ -185,21 +175,20 @@ Rust + Axum, **satu crate** `core/` (modular monolith). Modul sebagai file/modul
 | `media` | FFprobe, aturan kompatibilitas browser | ✅ v0.1 |
 | streaming (di `api`) | Stream file dengan HTTP Range | ✅ v0.1 (relay HLS opt-in) |
 | `storage` (Storage + History Manager) | File, metadata, riwayat | ✅ v0.1 |
-| `options` | Saklar terjemahan/dubbing | ✅ v0.1 |
+| `options` | Saklar terjemahan | ✅ v0.1 |
 | `jobs` + `worker` + `transcode` (Job Manager) | Antrean persisten (SQLite), progres, batal/ulang, event SSE, konversi FFmpeg | ✅ v0.2 |
 | `auth` | Kata sandi tunggal, sesi cookie, rate limit login | ✅ v0.2 |
 | `tus` | Upload resumable (creation, termination) | ✅ v0.2 |
 | `sources` + `importer` | Adapter yt-dlp (opt-in): ekstrak URL putar, dan impor ke Pustaka | ✅ v0.2 / v0.3.1 |
 | `db` | SQLite + migrasi berversi | ✅ v0.2 |
 | `translation/` + `translate` + `subtitles` | Provider terjemahan modular, job terjemahan per segmen, subtitle ganda | ✅ v0.4 |
-| `tts/` + `dubbing` + `audiosync` | Antarmuka provider TTS (`mock` nada tiruan, `local` HTTP operator), job dubbing per segmen, sinkronisasi tempo 1,0–1,25x | ✅ v0.5 (tanpa engine suara nyata) |
-| `providers` (Provider Manager) | Rantai terurut terjemahan/TTS, retry `Unavailable` saja, fallback, circuit per job, riwayat percobaan, health paralel+cache | ✅ v0.6 (fake/stub; suara nyata belum) |
+| `providers` (Provider Manager) | Rantai terurut terjemahan, retry `Unavailable` saja, fallback, circuit per job, riwayat percobaan, health paralel+cache | ✅ v0.6 (fake/stub untuk uji) |
 
 ### AI dan Media Engines (Python)
-Berjalan sebagai **worker HTTP lokal** (hanya loopback) yang dipanggil Job Manager. Yang sudah ada: **`engines/whisper`** (v0.3), worker stdlib Python yang membungkus faster-whisper atau whisper.cpp (`whisper-cli`) — plus `FakeTranscriber` (`--fake`) untuk uji/demo tanpa model — dengan protokol NDJSON (progres, hasil, pembatalan dengan menutup koneksi); lihat `engines/whisper/README.md`. Terjemahan (v0.4) di sisi Rust (modul `translation/` + `translate`; khusus NLLB memakai worker Python `providers/translation/nllb/`); TTS, Dubbing, dan Audio Sync (v0.5) juga di sisi Rust (`tts/`, `dubbing`, `audiosync`); engine TTS nyata, bila ada, adalah worker HTTP milik operator, bukan bagian repo ini. Audio sementara diekstrak oleh FFmpeg di sisi Rust ke `storage/audio/<id>/` lalu **dihapus setelah job selesai** (hemat disk).
+Berjalan sebagai **worker HTTP lokal** (hanya loopback) yang dipanggil Job Manager. Yang sudah ada: **`engines/whisper`** (v0.3), worker stdlib Python yang membungkus faster-whisper atau whisper.cpp (`whisper-cli`) — plus `FakeTranscriber` (`--fake`) untuk uji/demo tanpa model — dengan protokol NDJSON (progres, hasil, pembatalan dengan menutup koneksi); lihat `engines/whisper/README.md`. Terjemahan (v0.4) di sisi Rust (modul `translation/` + `translate`; khusus NLLB memakai worker Python `providers/translation/nllb/`). Audio sementara diekstrak oleh FFmpeg di sisi Rust ke `storage/audio/<id>/` lalu **dihapus setelah job selesai** (hemat disk).
 
 ### Providers
-Adapter terpisah: video, translation, TTS. Cloud adalah modul proses terpisah `modules/genvora-cloud/` (v0.10) di balik protokol provider cloud v1; Core tidak mengenal logika layanannya.
+Adapter terpisah: video, translation. Cloud adalah modul proses terpisah `modules/genvora-cloud/` (v0.10) di balik protokol provider cloud v1; Core tidak mengenal logika layanannya.
 
 ### Shared Contracts
 `shared/contracts/openapi.yaml` adalah sumber kebenaran. Tipe TypeScript dan model Pydantic di-generate darinya mulai v0.2 (v0.1: `apps/web/src/types.ts` ditulis tangan dan mencerminkan kontrak).
@@ -229,9 +218,9 @@ Jangan menambah Redis atau microservices sebelum dibutuhkan.
 ```text
 GenVora-Stream/
 ├── apps/web/src/
-│   ├── components/      # Switch, TrackLanes, Player, MediaFacts, PrepareStatus, ImportStatus, TranslationPanel, TranscriptPanel, DubbingPanel
-│   ├── hooks/           # useOptions (saklar), useAuth, useJobs (SSE), useVideoSettings, useTranslationStatus, useTtsStatus
-│   ├── lib/             # format, aturan opsi, logika job/terjemahan/dubbing/provider (+ test)
+│   ├── components/      # Switch, TrackLanes, Player, MediaFacts, PrepareStatus, ImportStatus, TranslationPanel, TranscriptPanel
+│   ├── hooks/           # useOptions (saklar), useAuth, useJobs (SSE), useVideoSettings, useTranslationStatus
+│   ├── lib/             # format, aturan opsi, logika job/terjemahan/provider (+ test)
 │   ├── pages/           # Dashboard, Streaming, Upload, Library, Watch, Queue, Providers, Login, Settings, NotFound
 │   ├── services/        # klien API, klien tus (resume otomatis)
 │   ├── api-types.gen.ts # DI-GENERATE dari OpenAPI (npm run gen:api)
@@ -240,12 +229,12 @@ GenVora-Stream/
 │   ├── src/             # api, auth, config, db, engine (klien mesin), error, jobs, media, options,
 │   │                    # importer, relay, sources, storage, transcode, transcribe, transcript (SRT/VTT),
 │   │                    # tus, upload, url_guard, worker, translate, translation/ (provider), subtitles,
-│   │                    # tts/ (provider), dubbing, audiosync, providers (rantai/riwayat v0.6)
-│   └── tests/           # integration test HTTP (api, auth, jobs, tus, sources, import, relay, transcribe, translate, dubbing, providers)
+│   │                    # providers (rantai/riwayat v0.6)
+│   └── tests/           # integration test HTTP (api, auth, jobs, tus, sources, import, relay, transcribe, translate, providers)
 ├── engines/
 │   ├── whisper/         # ✅ worker transkripsi: server.py, transcriber.py, tests/
-│   └── translation, subtitle, tts, dubbing, audio-sync, media  (dokumentasi; kode v0.4/v0.5 di core/src/)
-├── providers/           # video, terabox (penunjuk modul), translation (+ worker nllb), tts (dokumentasi adapter)
+│   └── translation, subtitle, media  (dokumentasi; kode v0.4 di core/src/)
+├── providers/           # video, terabox (penunjuk modul), translation (+ worker nllb)
 ├── modules/genvora-cloud/ # ✅ v0.10 modul cloud mandiri: server.py, manage.py, genvora_cloud/, tests/, PROTOCOL.md
 ├── shared/              # contracts (OpenAPI), types, utilities
 ├── database/migrations/ # SQL berversi, ditanam ke binary saat kompilasi
@@ -290,24 +279,21 @@ Aturan berlanjut:
 
 ## 11. Pengelolaan Provider
 
-Status v0.6: **ada, untuk terjemahan dan TTS saja** (bukan sumber video). Konfigurasi tunggal lama
-(`GENVORA_TRANSLATION_PROVIDER` / `GENVORA_TTS_PROVIDER`) tetap berlaku persis. Sebagai gantinya,
-`GENVORA_TRANSLATION_PROVIDERS=hymt3,nllb` atau `GENVORA_TTS_PROVIDERS=local,local2` (`local2` =
-worker HTTP kedua) memberi rantai terurut dengan env URL/model/key/timeout/allow-remote per provider
-(lihat `.env.example`); konflik tunggal+rantai, id ganda/asing, dan mock campur nyata ditolak saat
-start — mock hanya boleh tunggal. Retry hanya untuk provider tidak tersedia (bawaan 1, dibatasi 0-3,
-backoff digandakan); timeout/ditolak/tidak valid langsung fallback ke provider layak berikutnya.
-Satu panggilan per provider pada satu waktu, circuit per job setelah 3 percobaan gagal berturut-turut,
-health paralel dengan cache sekitar 5 detik (status bisa tertinggal sesaat), dan riwayat percobaan
-SQLite (migrasi 0003, 5000 baris terbaru) tanpa teks segmen, URL, atau API key. Terjemahan membentuk
-batch ulang per provider dan mencatat provenans per segmen (skema 2, v1 dapat dilanjutkan); dubbing
-fallback per segmen termasuk kegagalan ffprobe. **Biaya/kuota tidak tersedia** dan tidak dikarang;
-tidak ada pilihan provider dari UI atau form rahasia. Fallback TTS nyata butuh worker kedua yang
-benar-benar berjalan, dan suara antar-segmen bisa berganti bila worker/suaranya berbeda. Downgrade
-database/skema hasil ke v0.5 tidak didukung. Fallback tidak berarti semua provider gratis; layanan
-eksternal kelak punya biaya, batas, dan ketentuan sendiri.
-
-Audio Sync Engine (v0.5) menangani dubbing yang lebih panjang dari slotnya dengan mempercepat secukupnya sampai maksimum 1,25x (tidak pernah diperlambat; audio pendek dibiarkan dan sisanya hening), dan **fallback ke subtitle saja** (hening di trek) untuk segmen yang tidak muat, bukan memotong atau menabrak segmen berikutnya.
+Status v0.6, sejak v0.12.0 **untuk terjemahan saja** (bukan sumber video; rantai TTS dihapus
+bersama dubbing). Konfigurasi tunggal lama (`GENVORA_TRANSLATION_PROVIDER`) tetap berlaku
+persis. Sebagai gantinya, `GENVORA_TRANSLATION_PROVIDERS=hymt3,nllb` memberi rantai terurut
+dengan env URL/model/key/timeout/allow-remote per provider (lihat `.env.example`); konflik
+tunggal+rantai, id ganda/asing, dan mock campur nyata ditolak saat start — mock hanya boleh
+tunggal. Retry hanya untuk provider tidak tersedia (bawaan 1, dibatasi 0-3, backoff
+digandakan); timeout/ditolak/tidak valid langsung fallback ke provider layak berikutnya.
+Satu panggilan per provider pada satu waktu, circuit per job setelah 3 percobaan gagal
+berturut-turut, health paralel dengan cache sekitar 5 detik (status bisa tertinggal sesaat),
+dan riwayat percobaan SQLite (migrasi 0003, 5000 baris terbaru) tanpa teks segmen, URL, atau
+API key; riwayat `tts` lama tidak ditampilkan dan tidak dihapus. Terjemahan membentuk batch
+ulang per provider dan mencatat provenans per segmen (skema 2, v1 dapat dilanjutkan).
+**Biaya/kuota tidak tersedia** dan tidak dikarang; tidak ada pilihan provider dari UI atau
+form rahasia. Downgrade database/skema hasil ke v0.5 tidak didukung. Fallback tidak berarti
+semua provider gratis; layanan eksternal kelak punya biaya, batas, dan ketentuan sendiri.
 
 ## 12. Roadmap
 
@@ -368,8 +354,17 @@ Modulnya kemudian naik sendiri ke **GenVora-Cloud v1.0.0** (sistem tetap v0.10.0
 unduhan terbantu resmi dari folder Downloads operator, tanpa migrasi; lihat
 `docs/CLOUD-V1-CHANGES.md`.
 
+### v0.12.0: Hapus TTS dan Dubbing ✅ (penghapusan fitur; data lama inert)
+Nomor v0.11.0 dilewati: nomor itu pernah dipakai Generic Media Connector yang dipasang,
+diuji, dibatalkan, dan di-rollback total. Di v0.12.0 panel/saklar/toggle dubbing, endpoint
+TTS/dubbing, provider TTS, job `dub`, audio sync, dan konfigurasi `GENVORA_TTS_*` dihapus;
+transkripsi, terjemahan, subtitle, Pustaka, player asli, dan GenVora-Cloud v1.0.0
+dipertahankan. Tanpa migrasi database dan tanpa menghapus data dubbing lama diam-diam
+(Pilihan A: field JSON lama inert passthrough). Lihat Status v0.12 dan
+`docs/DECISIONS.md` #59–#60.
+
 ### v1.0
-Belum diinstruksikan. Kandidat yang tersisa: suara nyata, SBOM, akses resmi TeraBox, dan keputusan rilis publik.
+Belum diinstruksikan. Kandidat yang tersisa: SBOM, akses resmi TeraBox, dan keputusan rilis publik.
 
 ## 13. Kriteria Selesai
 
@@ -462,14 +457,36 @@ Belum diinstruksikan. Kandidat yang tersisa: suara nyata, SBOM, akses resmi Tera
 
 ## 14. Keputusan yang Belum Dikunci
 
-- Lisensi komponen pihak ketiga (FFmpeg LGPL/GPL, model Whisper, model TTS). Lisensi kode proyek sudah MIT.
+- Lisensi komponen pihak ketiga (FFmpeg LGPL/GPL, model Whisper). Lisensi kode proyek sudah MIT.
 - Batas upload default (kini 2048 MB, dapat dikonfigurasi).
-- Provider terjemahan nyata/cloud dan engine TTS nyata: setelah evaluasi biaya, kualitas, lisensi (mesin terjemahan lokal belum diuji dengan model asli; TTS baru `mock` nada sinus dan adapter `local` yang diuji stub).
+- Provider terjemahan nyata/cloud: setelah evaluasi biaya, kualitas, lisensi (mesin terjemahan lokal belum diuji dengan model asli di test otomatis).
 - TeraBox: modul resmi ada (v0.10); kredensial aplikasi, model kepemilikan rahasia server-side untuk aplikasi lokal, dan verifikasi layanan nyata masih terbuka.
 - PostgreSQL/Redis: saat kebutuhan meningkat.
-- Ekspor video dubbing: setelah pipeline audio stabil.
 
 ---
+
+## Status v0.12
+
+Penghapusan TTS/dubbing di atas v0.10.0 `43c71e7`, versi aplikasi **0.12.0**, tanpa migrasi
+database (skema tetap versi 3) dan tanpa dependensi baru. Nomor v0.11.0 dilewati karena
+pernah dipakai Generic Media Connector yang dibatalkan dan di-rollback total. Yang dihapus:
+panel Dubbing, saklar global/per video, toggle player Asli/Dubbing, rantai TTS di halaman
+Provider, endpoint `POST .../dub`, `GET|DELETE .../dubbing`, `GET .../dubbing/audio`, dan
+`GET /api/tts` (menjawab 404), provider TTS `local`/`local2`/`mock`, job `dub`, audio sync,
+serta konfigurasi `GENVORA_TTS_*` (env lama diabaikan dengan peringatan nama variabel saja).
+Yang dipertahankan: impor/upload/TUS, Pustaka, player asli direct/HLS/relay, transkripsi
+Whisper, terjemahan dan Provider Manager-nya, subtitle, auth, jobs/SSE/Queue, dan
+GenVora-Cloud v1.0.0 protokol 1 (modul tidak naik versi dan tidak dipasang ulang). Tidak ada
+terminal/proses yang hilang karena worker TTS tidak pernah wajib. Angka test dan hasil E2E
+tahap ini dinyatakan di laporan tahap v0.12.0, bukan diklaim di sini; jumlah test turun
+karena test fitur yang dihapus ikut hilang.
+
+**Batas jujur:** data dubbing lama tidak dihapus diam-diam — job `dub`, riwayat provider
+`tts`, manifest/trek/segmen lama, dan field JSON `dubbings`/`dubbing_enabled` (Pilihan A,
+passthrough inert) tidak ditampilkan dan tidak dijalankan; pembersihan manual hanya atas
+instruksi terpisah sesudah cadangan `storage/`. Kembali ke v0.10.0 membuka `storage/` yang
+sama. Unduhan TeraBox nyata, model/situs nyata, Safari/ponsel nyata, MSRV Rust 1.75, dan
+SBOM/CVE tetap tidak diklaim.
 
 ## Status v0.10
 

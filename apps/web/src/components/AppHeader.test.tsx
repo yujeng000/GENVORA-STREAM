@@ -23,7 +23,6 @@ vi.mock('../services/api', () => ({
           transcript: null,
           overrides: null,
           translations: [],
-          dubbings: [],
         },
       ]),
   },
@@ -46,6 +45,9 @@ describe('pencarian header', () => {
 
     fireEvent.change(input, { target: { value: 'antrean' } });
     expect(screen.getByRole('link', { name: /Antrean/ }).getAttribute('href')).toBe('/queue');
+
+    fireEvent.change(input, { target: { value: 'dubbing' } });
+    expect(screen.getByText('Tidak ada video atau halaman yang cocok.')).toBeTruthy();
     expect(screen.getByText('Terhubung langsung')).toBeTruthy();
   });
 
@@ -76,7 +78,7 @@ describe('orb dekoratif', () => {
     rerender(<Orb phase="queued" kind="translate" percent={null} />);
     expect(container.querySelector('.orb-ring-value')).toBeNull();
 
-    rerender(<Orb phase="running" kind="dub" percent={10} live={false} />);
+    rerender(<Orb phase="running" kind="import_cloud" percent={10} live={false} />);
     expect(container.querySelector('.orb')?.getAttribute('data-live')).toBe('false');
   });
 });

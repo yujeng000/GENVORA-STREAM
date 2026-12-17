@@ -7,7 +7,7 @@ import type { Job, MediaRecord, TranslationProviderInfo, TranslationProviderStat
 
 afterEach(cleanup);
 
-const NONE: VideoOverrides = { translation_enabled: null, dubbing_enabled: null, source_language: null, target_language: null, subtitle_mode: null };
+const NONE: VideoOverrides = { translation_enabled: null, source_language: null, target_language: null, subtitle_mode: null };
 const settings = (ov: Partial<VideoOverrides> = {}): VideoSettingsResponse => {
   const overrides = { ...NONE, ...ov };
   const g = DEFAULT_OPTIONS;
@@ -30,6 +30,7 @@ describe('TranslationPanel', () => {
     render(<TranslationPanel {...base} onSave={onSave} />);
     fireEvent.change(screen.getByLabelText('Bahasa tujuan'), { target: { value: 'en' } });
     expect(onSave).toHaveBeenCalledWith({ ...NONE, target_language: 'en' });
+    expect(screen.queryByText(/dubbing/i)).toBeNull(); // tidak ada saklar/panel dubbing per video
   });
 
   it('toggle translation per video: mati / ikuti global', () => {

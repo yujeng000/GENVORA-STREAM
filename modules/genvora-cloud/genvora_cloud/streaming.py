@@ -3,7 +3,7 @@
 Streaming langsung tidak diimplementasikan pada v0.10: M3U8 resmi memang
 terdokumentasi, tetapi tanpa kredensial resmi jalur relay Core untuknya
 tidak bisa dibuktikan nyata, dan unduhan sementara ke Pustaka adalah yang
-memberi FFmpeg/Whisper/terjemahan/dubbing yang sudah ada. Capabilities
+memberi FFmpeg/Whisper/terjemahan yang sudah ada. Capabilities
 menyatakan ``stream: false`` apa adanya. HTTP Range tidak terdokumentasi
 resmi, jadi unduhan terputus tidak dilanjutkan dari tengah.
 

@@ -18,20 +18,19 @@ import { isActiveJob } from '../types';
  * setiap angka dan status berasal dari health, daftar media, atau job/SSE.
  * Yang tidak dimiliki backend tidak ditampilkan: CPU/RAM/persen penyimpanan
  * dan sparkline sistem, thumbnail, notifikasi, avatar, tema alternatif,
- * Pro/Upgrade, tombol merek situs, AVI, jeda job, ETA, dan klaim suara.
+ * Pro/Upgrade, tombol merek situs, AVI, jeda job, dan ETA.
  */
 
 const HERO_LINKS: { label: string; icon: IconName; to: string; aria: string }[] = [
   { label: 'Transcribe', icon: 'transcribe', to: '/subtitles', aria: 'Transcribe — subtitle dan transkrip' },
   { label: 'Translate', icon: 'translate', to: '/library', aria: 'Translate — terjemahan per video di Pustaka' },
-  { label: 'Dub', icon: 'dub', to: '/library', aria: 'Dub — dubbing per video di Pustaka' },
   { label: 'Stream', icon: 'stream', to: '/stream', aria: 'Stream — streaming online' },
 ];
 
 const FEATURES: { title: string; text: string; icon: IconName; to: string }[] = [
   { title: 'Transkripsi & Subtitle', text: 'Ubah ucapan menjadi teks', icon: 'transcribe', to: '/subtitles' },
   { title: 'Terjemahan per video', text: 'Di halaman video di Pustaka', icon: 'translate', to: '/library' },
-  { title: 'Dubbing per video', text: 'Dari hasil terjemahan', icon: 'dub', to: '/library' },
+  { title: 'Pustaka video', text: 'Semua video tersimpan', icon: 'library', to: '/library' },
   { title: 'Streaming online', text: 'Tautan langsung atau HLS', icon: 'stream', to: '/stream' },
 ];
 
@@ -265,7 +264,7 @@ export function Dashboard() {
               GenVora-<em>Stream</em>
             </h1>
             <p className="hero-tagline">AI-Powered Video Processing Made Simple</p>
-            <p className="lead">Putar video dari tautan atau file lokal. Terjemahan dan dubbing bisa Anda matikan kapan saja, dan video asli tidak pernah diubah.</p>
+            <p className="lead">Putar video dari tautan atau file lokal. Terjemahan bisa Anda matikan kapan saja, dan video asli tidak pernah diubah.</p>
             <p className="orb-status" data-phase={orb.phase} data-live={live}>
               <i aria-hidden="true" />
               <span className="truncate">{orb.job ? `${orb.label} · ${jobSubject(orb.job, media)}` : orb.label}</span>

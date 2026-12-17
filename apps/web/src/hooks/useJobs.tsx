@@ -7,14 +7,11 @@ interface Ctx {
   jobs: Job[];
   active: number;
   live: boolean;
-  /** `target` menyaring `params.target` (dipakai panel dubbing agar bahasa lain tidak menimpanya). */
-  jobFor: (mediaId: string, kind?: JobKind, target?: string) => Job | undefined;
+  jobFor: (mediaId: string, kind?: JobKind) => Job | undefined;
   prepare: (mediaId: string) => Promise<void>;
   transcribe: (mediaId: string, language: string | null) => Promise<void>;
   /** Memulai impor dari tautan; mengembalikan job-nya agar progres bisa diikuti. */
   importUrl: (url: string) => Promise<Job>;
-  /** Membuat job dubbing dan menerapkan Job dari responsnya langsung (tidak menunggu SSE). */
-  dub: (mediaId: string, voice: string | null) => Promise<void>;
   cancel: (jobId: string) => Promise<void>;
   retry: (jobId: string) => Promise<void>;
 }
@@ -87,13 +84,12 @@ export function JobsProvider({ children }: { children: ReactNode }) {
       }),
     [apply],
   );
-  const dub = useCallback((id: string, voice: string | null) => api.dub(id, voice).then(apply), [apply]);
   const cancel = useCallback((id: string) => api.cancelJob(id).then(apply), [apply]);
   const retry = useCallback((id: string) => api.retryJob(id).then(apply), [apply]);
 
   const value = useMemo<Ctx>(
-    () => ({ jobs, active: activeCount(jobs), live, jobFor: (m, k, t) => latestJobFor(jobs, m, k, t), prepare, transcribe, importUrl, dub, cancel, retry }),
-    [jobs, live, prepare, transcribe, importUrl, dub, cancel, retry],
+    () => ({ jobs, active: activeCount(jobs), live, jobFor: (m, k) => latestJobFor(jobs, m, k), prepare, transcribe, importUrl, cancel, retry }),
+    [jobs, live, prepare, transcribe, importUrl, cancel, retry],
   );
   return <JobsContext.Provider value={value}>{children}</JobsContext.Provider>;
 }

@@ -1,8 +1,7 @@
 //! Penyimpanan di filesystem. File asli ditulis sekali dan tidak pernah diubah.
 use crate::{
-    dubbing::{Dubbing, DubbingInfo},
     media::MediaInfo,
-    options::{valid_language, ProcessingOptions, VideoOverrides},
+    options::{valid_language, LegacyInertValue, ProcessingOptions, VideoOverrides},
     transcript::{Transcript, TranscriptInfo},
     translate::{Translation, TranslationInfo},
 };
@@ -43,10 +42,11 @@ pub struct MediaRecord {
     /// Ringkasan terjemahan per bahasa tujuan (isi lengkap di storage/subtitles/<id>/translation.<lang>.json).
     #[serde(default)]
     pub translations: Vec<TranslationInfo>,
-    /// Ringkasan dubbing per bahasa tujuan (v0.5; isi lengkap di storage/audio/<id>/dubbing.<lang>.json).
-    /// Metadata v0.4 tanpa field ini terbaca sebagai daftar kosong.
-    #[serde(default)]
-    pub dubbings: Vec<DubbingInfo>,
+    /// Ringkasan lama v0.5 di `meta.json`: inert demi rollback (Pilihan A
+    /// v0.12.0), tidak diekspos API, hanya ditulis ulang apa adanya oleh
+    /// `save_record`. Media baru tidak mempunyai field ini di berkasnya.
+    #[serde(default, skip_serializing)]
+    pub dubbings: LegacyInertValue,
 }
 
 pub struct Storage {
@@ -135,7 +135,20 @@ impl Storage {
     }
 
     pub async fn save_record(&self, rec: &MediaRecord) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(rec).map_err(io::Error::other)?;
+        // Field inert lama tidak ikut serialisasi biasa (agar tidak bocor ke
+        // API); di berkas metadata ia disisipkan kembali persis apa adanya.
+        let mut v = serde_json::to_value(rec).map_err(io::Error::other)?;
+        if let Some(dubbings) = rec.dubbings.as_value() {
+            v["dubbings"] = dubbings.clone();
+        }
+        if let Some(ov) = &rec.overrides {
+            if let Some(dubbing_enabled) = ov.dubbing_enabled.as_value() {
+                if let Some(obj) = v["overrides"].as_object_mut() {
+                    obj.insert("dubbing_enabled".into(), dubbing_enabled.clone());
+                }
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&v).map_err(io::Error::other)?;
         write_atomic(&self.media_dir(rec.id).join("meta.json"), &bytes).await
     }
 
@@ -216,72 +229,6 @@ impl Storage {
         }
     }
 
-    fn check_lang(lang: &str) -> io::Result<()> {
-        if !valid_language(lang) || lang != lang.to_ascii_lowercase() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "kode bahasa tidak valid"));
-        }
-        Ok(())
-    }
-
-    pub fn dubbing_manifest_path(&self, id: Uuid, lang: &str) -> io::Result<PathBuf> {
-        Self::check_lang(lang)?;
-        Ok(self.audio_dir(id).join(format!("dubbing.{lang}.json")))
-    }
-
-    pub fn dubbing_track_path(&self, id: Uuid, lang: &str) -> io::Result<PathBuf> {
-        Self::check_lang(lang)?;
-        Ok(self.audio_dir(id).join(format!("dubbing.{lang}.m4a")))
-    }
-
-    pub fn dubbing_segment_dir(&self, id: Uuid, lang: &str) -> io::Result<PathBuf> {
-        Self::check_lang(lang)?;
-        Ok(self.audio_dir(id).join(format!("dubbing.{lang}")))
-    }
-
-    pub async fn save_dubbing(&self, d: &Dubbing) -> io::Result<()> {
-        let path = self.dubbing_manifest_path(d.video_id, &d.target_language)?;
-        fs::create_dir_all(self.audio_dir(d.video_id)).await?;
-        let bytes = serde_json::to_vec(d).map_err(io::Error::other)?;
-        write_atomic(&path, &bytes).await
-    }
-
-    /// Manifest apa adanya; keberlakuannya terhadap terjemahan diperiksa pemanggil (`Dubbing::is_valid_for`).
-    pub async fn load_dubbing(&self, id: Uuid, lang: &str) -> io::Result<Option<Dubbing>> {
-        match fs::read(self.dubbing_manifest_path(id, lang)?).await {
-            Ok(b) => Ok(serde_json::from_slice(&b).ok()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Hapus manifest, trek, dan audio segmen satu bahasa. `true` bila manifestnya ada.
-    pub async fn delete_dubbing(&self, id: Uuid, lang: &str) -> io::Result<bool> {
-        let existed = match fs::remove_file(self.dubbing_manifest_path(id, lang)?).await {
-            Ok(()) => true,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e),
-        };
-        let _ = fs::remove_file(self.dubbing_track_path(id, lang)?).await;
-        let _ = fs::remove_dir_all(self.dubbing_segment_dir(id, lang)?).await;
-        Ok(existed)
-    }
-
-    /// Hapus semua dubbing satu media (transkrip sumbernya dihapus), tanpa menyentuh berkas lain di folder audio.
-    pub async fn delete_all_dubbings(&self, id: Uuid) -> io::Result<()> {
-        let mut rd = match fs::read_dir(self.audio_dir(id)).await {
-            Ok(rd) => rd,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        while let Some(e) = rd.next_entry().await? {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with("dubbing.") || name.starts_with(".dubbing.") {
-                let _ = if e.path().is_dir() { fs::remove_dir_all(e.path()).await } else { fs::remove_file(e.path()).await };
-            }
-        }
-        Ok(())
-    }
-
     pub async fn delete_transcript(&self, id: Uuid) -> io::Result<()> {
         match fs::remove_dir_all(self.subtitle_dir(id)).await {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -320,7 +267,12 @@ impl Storage {
     }
 
     pub async fn save_options(&self, o: &ProcessingOptions) -> io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(o).map_err(io::Error::other)?;
+        // Sama seperti meta.json: field inert lama hanya hidup di berkas.
+        let mut v = serde_json::to_value(o).map_err(io::Error::other)?;
+        if let Some(dubbing_enabled) = o.dubbing_enabled.as_value() {
+            v["dubbing_enabled"] = dubbing_enabled.clone();
+        }
+        let bytes = serde_json::to_vec_pretty(&v).map_err(io::Error::other)?;
         write_atomic(&self.root.join("settings.json"), &bytes).await
     }
 }

@@ -3,21 +3,21 @@ import { DEFAULT_OPTIONS, effectiveOptions } from './options';
 import { formatBytes, formatDuration } from './format';
 
 describe('effectiveOptions (cermin aturan backend)', () => {
-  it('default: subtitle terjemahan aktif, tanpa dubbing', () => {
+  it('default: subtitle terjemahan aktif', () => {
     expect(effectiveOptions(DEFAULT_OPTIONS).playback_mode).toBe('subtitled');
   });
-  it('dubbing aktif -> mode dubbed', () => {
-    expect(effectiveOptions({ ...DEFAULT_OPTIONS, dubbing_enabled: true }).playback_mode).toBe('dubbed');
+  it('tidak ada saklar dubbing di opsi bawaan maupun efektif', () => {
+    expect(DEFAULT_OPTIONS).not.toHaveProperty('dubbing_enabled');
+    expect(effectiveOptions(DEFAULT_OPTIONS)).not.toHaveProperty('dubbing_enabled');
   });
-  it('terjemahan mati mematikan dubbing efektif tanpa mengubah preferensi', () => {
-    const pref = { ...DEFAULT_OPTIONS, translation_enabled: false, dubbing_enabled: true };
+  it('terjemahan mati membuat subtitle terjemahan tidak efektif tanpa mengubah preferensi', () => {
+    const pref = { ...DEFAULT_OPTIONS, translation_enabled: false };
     const eff = effectiveOptions(pref);
-    expect(eff.dubbing_enabled).toBe(false);
     expect(eff.subtitle_mode).toBe('original');
     expect(eff.playback_mode).toBe('original');
-    expect(pref.dubbing_enabled).toBe(true);
+    expect(pref.subtitle_mode).toBe('both');
   });
-  it('subtitle off + tanpa dubbing -> original', () => {
+  it('subtitle off -> original', () => {
     expect(effectiveOptions({ ...DEFAULT_OPTIONS, subtitle_mode: 'off' }).playback_mode).toBe('original');
   });
 });

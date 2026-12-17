@@ -56,7 +56,7 @@ export function App() {
             <span className="brand-name">
               GenVora-<em>Stream</em>
             </span>
-            <span className="brand-tagline">AI Video • Translate • Dubbing</span>
+            <span className="brand-tagline">AI Video • Transcribe • Translate</span>
           </span>
         </NavLink>
         <nav aria-label="Menu utama">

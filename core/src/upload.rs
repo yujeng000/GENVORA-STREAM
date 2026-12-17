@@ -59,7 +59,7 @@ pub async fn finalize_upload_with_auto_transcribe(st: &SharedState, tmp: &Path, 
         source_url: None,
         overrides: None,
         translations: Vec::new(),
-        dubbings: Vec::new(),
+        dubbings: Default::default(),
     };
     let finalize: Result<(), std::io::Error> = async {
         tokio::fs::create_dir_all(st.storage.media_dir(id)).await?;

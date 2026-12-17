@@ -35,20 +35,10 @@ export function mergeJobList(fetched: Job[], current: Job[], liveIds: ReadonlySe
   return merged.sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1));
 }
 
-/** Bahasa tujuan di `params` job (terjemahan/dubbing), bila ada dan berupa teks. */
-export function jobTarget(job: Job): string | null {
-  const t = job.params?.target;
-  return typeof t === 'string' ? t : null;
-}
-
-/**
- * Job terbaru untuk satu media (opsional: hanya jenis tertentu).
- * `target` hanya diisi pemanggil yang memang per bahasa (panel dubbing): job bahasa lain
- * tidak boleh menimpa panel bahasa yang sedang ditampilkan. Tanpa `target`, perilaku lama persis.
- */
-export function latestJobFor(jobs: Job[], mediaId: string, kind?: JobKind, target?: string): Job | undefined {
+/** Job terbaru untuk satu media (opsional: hanya jenis tertentu). */
+export function latestJobFor(jobs: Job[], mediaId: string, kind?: JobKind): Job | undefined {
   return jobs
-    .filter((j) => j.media_id === mediaId && (!kind || j.kind === kind) && (target === undefined || jobTarget(j) === target))
+    .filter((j) => j.media_id === mediaId && (!kind || j.kind === kind))
     .sort((a, b) => b.created_at - a.created_at || b.updated_at - a.updated_at)[0];
 }
 
@@ -59,7 +49,6 @@ export const KIND_LABEL: Record<JobKind, string> = {
   transcribe: 'Transkripsi',
   import_url: 'Impor dari tautan',
   translate: 'Terjemahan',
-  dub: 'Dubbing',
   import_cloud: 'Impor dari cloud',
 };
 
@@ -78,7 +67,7 @@ export const importUrlOf = (job: Job): string => (typeof job.params?.url === 'st
 
 export function progressLabel(job: Job): string {
   const verb =
-    job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'import_url' || job.kind === 'import_cloud' ? 'Mengunduh' : job.kind === 'translate' ? 'Menerjemahkan' : job.kind === 'dub' ? 'Mendubbing' : 'Mengonversi';
+    job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'import_url' || job.kind === 'import_cloud' ? 'Mengunduh' : job.kind === 'translate' ? 'Menerjemahkan' : 'Mengonversi';
   switch (job.status) {
     case 'queued':
       return 'Menunggu antrean';

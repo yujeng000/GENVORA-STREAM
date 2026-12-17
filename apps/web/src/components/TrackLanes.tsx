@@ -3,7 +3,7 @@ import { useOptions } from '../hooks/useOptions';
 import { languageLabel, SUBTITLE_MODES } from '../lib/options';
 import { Switch } from './Switch';
 
-type Tone = 'source' | 'translate' | 'dub';
+type Tone = 'source' | 'translate';
 
 /** Gelombang dekoratif yang deterministik (tidak berubah antar render). */
 function useBars(seed: number, n = 72): number[] {
@@ -55,13 +55,12 @@ function Lane({ tone, seed, title, status, hint, on, locked, disabled, onToggle 
   );
 }
 
-const MODE_LABEL = { original: 'Audio asli', subtitled: 'Subtitle terjemahan', dubbed: 'Dubbing AI' } as const;
+const MODE_LABEL = { original: 'Audio asli', subtitled: 'Subtitle terjemahan' } as const;
 
 export function TrackLanes() {
   const { options, effective, update, error } = useOptions();
   const lang = languageLabel(options.target_language);
   const subLabel = SUBTITLE_MODES.find((m) => m.value === effective.subtitle_mode)?.label ?? '';
-  const dubBlocked = !options.translation_enabled;
 
   return (
     <section className="lanes" aria-label="Jalur pemrosesan">
@@ -74,21 +73,11 @@ export function TrackLanes() {
         on={options.translation_enabled}
         onToggle={(v) => update({ translation_enabled: v })}
       />
-      <Lane
-        tone="dub"
-        seed={29}
-        title="Dubbing AI"
-        status={effective.dubbing_enabled ? `Suara ${lang}` : dubBlocked && options.dubbing_enabled ? 'Tertahan' : 'Dimatikan'}
-        hint={dubBlocked ? 'Dubbing memakai hasil terjemahan, jadi ikut berhenti selama terjemahan mati.' : undefined}
-        on={effective.dubbing_enabled}
-        disabled={dubBlocked}
-        onToggle={(v) => update({ dubbing_enabled: v })}
-      />
       <footer className="lanes-foot">
         <span>
           Mode putar: <strong>{MODE_LABEL[effective.playback_mode]}</strong>
         </span>
-        <span className="muted">Dubbing dibuat per video di halaman tontonan, dari hasil terjemahan.</span>
+        <span className="muted">Terjemahan dibuat per video di halaman tontonan, dari hasil transkripsi.</span>
       </footer>
       {error && (
         <p className="alert" role="alert">

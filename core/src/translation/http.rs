@@ -18,7 +18,7 @@ pub fn parse_base_url(url: &str) -> Result<(String, bool), String> {
 }
 
 /// Seperti [`parse_base_url`], tetapi pesan error menyebut variabel konfigurasi pemanggil
-/// (dipakai juga adapter TTS lokal agar aturannya persis sama).
+/// (dipakai juga klien modul cloud agar aturannya persis sama).
 pub fn parse_base_url_var(url: &str, var: &str) -> Result<(String, bool), String> {
     let t = url.trim();
     if t.starts_with("https://") {

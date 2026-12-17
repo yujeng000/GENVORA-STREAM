@@ -105,7 +105,7 @@ export function recentActivity(media: MediaRecord[], jobs: Job[], limit = 5): Ac
 
 /**
  * Baris status satu media dari ringkasan nyata. Job aktif/gagal disebut apa
- * adanya; selain itu hasil yang sudah ada (transkrip/terjemahan/dubbing),
+ * adanya; selain itu hasil yang sudah ada (transkrip/terjemahan),
  * atau kesiapan putar file-nya.
  */
 export function mediaStatusLabel(media: MediaRecord, job: Job | undefined): string {
@@ -113,7 +113,6 @@ export function mediaStatusLabel(media: MediaRecord, job: Job | undefined): stri
   const parts: string[] = [];
   if (media.transcript) parts.push(`Transkrip ${media.transcript.language}`);
   for (const t of media.translations) parts.push(`Terjemahan ${t.target_language}`);
-  for (const d of media.dubbings) parts.push(`Dubbing ${d.target_language}`);
   if (parts.length > 0) return parts.join(' · ');
   if (job?.status === 'failed') return `${KIND_LABEL[job.kind]} · Gagal`;
   if (job?.status === 'cancelled') return `${KIND_LABEL[job.kind]} · Dibatalkan`;
@@ -146,7 +145,7 @@ interface PageEntry extends SearchResult {
 }
 
 /**
- * Halaman dan fitur yang benar-benar ada. Terjemahan/dubbing selalu per
+ * Halaman dan fitur yang benar-benar ada. Terjemahan selalu per
  * video, jadi tujuannya Pustaka dan petunjuknya menyatakannya; tidak ada
  * rute kosong atau halaman yang tidak dimiliki aplikasi.
  */
@@ -157,9 +156,8 @@ export const SEARCH_PAGES: PageEntry[] = [
   { id: 'page-library', label: 'Pustaka', hint: 'Semua video yang tersimpan', to: '/library', kind: 'page', keywords: 'pustaka library video daftar koleksi' },
   { id: 'page-subtitles', label: 'Subtitle & transkrip', hint: 'Transkripsi ucapan menjadi teks', to: '/subtitles', kind: 'page', keywords: 'subtitle transkrip transkripsi transcribe srt vtt teks' },
   { id: 'page-translate', label: 'Terjemahan per video', hint: 'Buka video di Pustaka untuk menerjemahkan', to: '/library', kind: 'page', keywords: 'terjemahan translate bahasa subtitle' },
-  { id: 'page-dub', label: 'Dubbing per video', hint: 'Buka video di Pustaka untuk mendubbing', to: '/library', kind: 'page', keywords: 'dubbing dub suara audio tts' },
   { id: 'page-queue', label: 'Antrean', hint: 'Pekerjaan langsung dan riwayat job', to: '/queue', kind: 'page', keywords: 'antrean queue job riwayat proses pekerjaan' },
-  { id: 'page-providers', label: 'Provider', hint: 'Rantai terjemahan dan TTS', to: '/providers', kind: 'page', keywords: 'provider model tts kesehatan cadangan fallback' },
+  { id: 'page-providers', label: 'Provider', hint: 'Rantai terjemahan', to: '/providers', kind: 'page', keywords: 'provider model kesehatan cadangan fallback' },
   { id: 'page-settings', label: 'Pengaturan', hint: 'Bahasa, subtitle, dan jalur pemrosesan', to: '/settings', kind: 'page', keywords: 'pengaturan settings bahasa subtitle global' },
 ];
 

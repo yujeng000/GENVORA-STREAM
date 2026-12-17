@@ -1,4 +1,4 @@
-//! Test v0.6: rantai provider terjemahan/TTS, retry/fallback/circuit, skema 2,
+//! Test v0.6: rantai provider terjemahan, retry/fallback/circuit, skema 2,
 //! riwayat percobaan, pemantauan, dan antrean job. Semua provider suntikan;
 //! tidak ada engine nyata, model, atau jaringan keluar.
 mod common;
@@ -9,7 +9,6 @@ use genvora_core::{
     jobs::{JobKind, JobManager, JobStatus},
     providers::{CallResult, Capability, ProviderSession},
     translation::{mock::MockProvider, BoxFuture, ProviderError, ProviderInfo, ProviderKind, TranslateRequest, TranslationEngine, TranslationNode, TranslationProvider},
-    tts::{mock::tone_wav, SynthesizeRequest, SynthesizedAudio, TtsEngine, TtsError, TtsNode, TtsProvider, TtsProviderInfo},
 };
 use serde_json::{json, Value};
 use std::{
@@ -95,37 +94,6 @@ impl TranslationProvider for FakeTr {
             }
             if ok { Ok(()) } else { Err(ProviderError::Unavailable("mati".into())) }
         })
-    }
-}
-
-type TtsHandler = Arc<dyn Fn(&str, usize) -> Result<Vec<u8>, TtsError> + Send + Sync>;
-
-struct FakeTts {
-    info: TtsProviderInfo,
-    handler: TtsHandler,
-    calls: Arc<Mutex<Vec<String>>>,
-}
-
-fn fake_tts(id: &str, handler: impl Fn(&str, usize) -> Result<Vec<u8>, TtsError> + Send + Sync + 'static) -> FakeTts {
-    FakeTts {
-        info: TtsProviderInfo { id: id.into(), name: format!("Fake {id}"), kind: ProviderKind::Local, languages: vec![], voices: vec![] },
-        handler: Arc::new(handler),
-        calls: Arc::new(Mutex::new(Vec::new())),
-    }
-}
-
-impl TtsProvider for FakeTts {
-    fn info(&self) -> &TtsProviderInfo {
-        &self.info
-    }
-    fn synthesize<'a>(&'a self, req: SynthesizeRequest<'a>) -> BoxFuture<'a, Result<SynthesizedAudio, TtsError>> {
-        let call = {
-            let mut calls = self.calls.lock().unwrap();
-            calls.push(req.text.to_string());
-            calls.len()
-        };
-        let result = (self.handler)(req.text, call).map(|bytes| SynthesizedAudio { bytes, extension: "wav".into(), media_type: "audio/wav".into() });
-        Box::pin(async move { result })
     }
 }
 
@@ -235,7 +203,7 @@ async fn one_call_per_provider_and_health_is_parallel_and_cached() {
 }
 
 #[test]
-fn eligibility_covers_auto_language_and_voice_on_the_same_provider() {
+fn eligibility_covers_auto_language_on_the_same_provider() {
     let mut a = fake_tr("a", ok_tr("A"));
     a.info.supports_auto_detect = false;
     a.info.languages = vec!["ja".into(), "id".into()];
@@ -247,23 +215,6 @@ fn eligibility_covers_auto_language_and_voice_on_the_same_provider() {
     assert_eq!(e.eligible("ja", "id"), [0]);
     assert!(e.check_languages("xx", "id").is_err());
     assert!(e.check_languages("auto", "id").is_ok());
-
-    let mut local = fake_tts("local", |t, _| Ok(tone_wav(t, "id", None)));
-    local.info.languages = vec!["id".into()];
-    local.info.voices = vec!["satu".into()];
-    let mut local2 = fake_tts("local2", |t, _| Ok(tone_wav(t, "id", None)));
-    local2.info.languages = vec!["en".into()];
-    local2.info.voices = vec!["dua".into()];
-    let e = TtsEngine::chain(
-        vec![TtsNode::new(Arc::new(local), Duration::from_secs(5)), TtsNode::new(Arc::new(local2), Duration::from_secs(5))],
-        0,
-        Duration::ZERO,
-        None,
-    )
-    .unwrap();
-    assert_eq!(e.eligible("id", Some("satu")), [0]);
-    assert!(e.check("id", Some("dua")).is_err(), "bahasa dan suara harus dilayani provider yang sama");
-    assert!(e.check("pt-br", None).is_err());
 
     // Rantai suntikan mengikuti aturan konfigurasi.
     let mut mock = fake_tr("mock", ok_tr("M"));
@@ -292,7 +243,8 @@ async fn history_retention_is_bounded_and_write_failure_never_fails_a_job() {
     let s = ProviderSession::new(Capability::Translation, Uuid::new_v4(), Uuid::new_v4(), db.clone());
     s.record("baru", 1, None, 2, 2, Duration::from_millis(3), None).await;
     let rows = genvora_core::providers::history(&db, 200, None).await.unwrap();
-    assert_eq!(rows[0].provider, "baru");
+    assert_eq!(rows.len(), 1, "baris kemampuan lama tidak dikembalikan tanpa filter pun");
+    assert_eq!((rows[0].provider.as_str(), rows[0].capability.as_str()), ("baru", "translation"));
     let n: i64 = db.call(|c| c.query_row("SELECT COUNT(*) FROM provider_attempts", [], |r| r.get(0))).await.unwrap();
     assert_eq!(n, 5000, "retensi terbatas, terbaru menang");
     db.call(|c| c.execute("DROP TABLE provider_attempts", [])).await.unwrap();
@@ -306,12 +258,12 @@ async fn job_pages_keep_old_active_jobs_first_and_filter_with_total() {
     std::fs::create_dir_all(&dir).unwrap();
     let db = Db::open(&dir.join("t.db")).unwrap();
     let rows: Vec<(Uuid, &str, &str, i64)> = vec![
-        (Uuid::new_v4(), "dub", "queued", 1),
+        (Uuid::new_v4(), "transcribe", "queued", 1),
         (Uuid::new_v4(), "translate", "queued", 2),
         (Uuid::new_v4(), "translate", "running", 10),
         (Uuid::new_v4(), "translate", "succeeded", 100),
         (Uuid::new_v4(), "translate", "succeeded", 101),
-        (Uuid::new_v4(), "dub", "failed", 102),
+        (Uuid::new_v4(), "prepare_playback", "failed", 102),
         (Uuid::new_v4(), "transcribe", "succeeded", 103),
     ];
     let insert = rows.iter().map(|(id, k, s, at)| (id.to_string(), k.to_string(), s.to_string(), *at)).collect::<Vec<_>>();
@@ -350,14 +302,14 @@ fn ready() -> bool {
     ffmpeg_ok() && python_ok()
 }
 
-async fn env_engines(tr: Option<TranslationEngine>, tts: Option<TtsEngine>) -> (Env, Engine) {
+async fn env_engines(tr: Option<TranslationEngine>) -> (Env, Engine) {
     let dir = std::env::temp_dir().join(format!("genvora-test-{}", Uuid::new_v4()));
     let engine = start_engine(&dir.join("storage/audio"), 0.0).await;
     let mut cfg = genvora_core::config::Config::local(dir.join("storage"));
     cfg.max_upload_bytes = 20 * 1024 * 1024;
     cfg.engine_url = Some(engine.url());
     cfg.provider_retry_backoff_ms = 0;
-    let app = genvora_core::build_app_with_engines(cfg, tr, tts).await.unwrap();
+    let app = genvora_core::build_app_with_engines(cfg, tr).await.unwrap();
     (Env { app, dir }, engine)
 }
 
@@ -410,7 +362,7 @@ async fn chain_retry_per_item_fallback_history_monitoring_and_auth() {
     let fallback = fake_tr("p2", ok_tr("F"));
     let (f_calls, f_health) = (fallback.calls.clone(), fallback.health_calls.clone());
     let engine = TranslationEngine::chain(vec![node(primary, 7), node(fallback, 9)], 1, Duration::ZERO).unwrap();
-    let (e, _eng) = env_engines(Some(engine), None).await;
+    let (e, _eng) = env_engines(Some(engine)).await;
     let id = media_with_transcript(&e, "a", 7).await;
     set_segments(&e, &id, "Baris", 6);
 
@@ -448,10 +400,10 @@ async fn chain_retry_per_item_fallback_history_monitoring_and_auth() {
     assert_eq!((st["providers"][1]["priority"].as_u64(), st["providers"][1]["role"].as_str(), st["providers"][1]["timeout_secs"].as_u64()), (Some(2), Some("fallback"), Some(9)));
     assert!(st["providers"][0]["checked_at"].as_u64().unwrap() > 0);
     let (_, all) = get_json(&e, "/api/providers").await;
-    assert_eq!(all["version"], "0.10.0");
+    assert_eq!(all["version"], "0.12.0");
     assert_eq!(all["job_concurrency"], 1);
     assert!(all["jobs"]["succeeded"].as_u64().unwrap() >= 2);
-    assert_eq!((all["tts"]["configured"].as_bool(), all["tts"]["providers"].as_array().unwrap().len()), (Some(false), 0));
+    assert!(all.get("tts").is_none(), "GET /api/providers tanpa field tts: {all}");
     get_json(&e, "/api/translation").await;
     assert_eq!((p_health.load(Ordering::SeqCst), f_health.load(Ordering::SeqCst)), (1, 1), "cache health dipakai semua status");
 
@@ -492,7 +444,7 @@ async fn dynamic_batches_resplit_for_fallback_and_isolation_precedes_fallback() 
     let mut fallback = fake_tr("p2", ok_tr("F"));
     fallback.info.max_batch_items = 2;
     let f_calls = fallback.calls.clone();
-    let (e, _eng) = env_engines(Some(chain(vec![node(primary, 5), node(fallback, 5)], 0)), None).await;
+    let (e, _eng) = env_engines(Some(chain(vec![node(primary, 5), node(fallback, 5)], 0))).await;
 
     let id = media_with_transcript(&e, "b", 7).await;
     set_segments(&e, &id, "Turun", 6);
@@ -528,7 +480,7 @@ async fn circuit_skips_dead_primary_and_timeout_falls_back() {
         Duration::ZERO,
     )
     .unwrap();
-    let (e, _eng) = env_engines(Some(engine), None).await;
+    let (e, _eng) = env_engines(Some(engine)).await;
 
     let id = media_with_transcript(&e, "d", 7).await;
     set_segments(&e, &id, "Mati", 6);
@@ -554,7 +506,7 @@ async fn cancel_during_backoff_is_prompt_and_keeps_pending_work() {
     let fallback = fake_tr("p2", ok_tr("F"));
     let f_calls = fallback.calls.clone();
     let engine = TranslationEngine::chain(vec![node(primary, 5), node(fallback, 5)], 3, Duration::from_secs(10)).unwrap();
-    let (e, _eng) = env_engines(Some(engine), None).await;
+    let (e, _eng) = env_engines(Some(engine)).await;
     let id = media_with_transcript(&e, "f", 7).await;
 
     let (s, _, b) = send(&e.app, post(&format!("/api/media/{id}/translate"))).await;
@@ -585,7 +537,7 @@ async fn v1_translation_resumes_without_redoing_ok_and_complete_cache_survives_c
         }
     });
     let p_calls = primary.calls.clone();
-    let (e, _eng) = env_engines(Some(chain(vec![node(primary, 5), node(fake_tr("nllb", ok_tr("F")), 5)], 0)), None).await;
+    let (e, _eng) = env_engines(Some(chain(vec![node(primary, 5), node(fake_tr("nllb", ok_tr("F")), 5)], 0))).await;
     let id = media_with_transcript(&e, "g", 7).await;
     set_segments(&e, &id, "Baris", 3);
 
@@ -622,12 +574,12 @@ async fn v1_translation_resumes_without_redoing_ok_and_complete_cache_survives_c
 
     // Lengkap segar tetap konflik dengan rantai nyata lain...
     let cfg = genvora_core::config::Config::local(e.dir.join("storage"));
-    let app2 = genvora_core::build_app_with_engines(cfg, Some(chain(vec![node(fake_tr("nllb", ok_tr("X")), 5)], 0)), None).await.unwrap();
+    let app2 = genvora_core::build_app_with_engines(cfg, Some(chain(vec![node(fake_tr("nllb", ok_tr("X")), 5)], 0))).await.unwrap();
     assert_eq!(send(&app2, post(&format!("/api/media/{id}/translate"))).await.0, StatusCode::CONFLICT);
     // ...tetapi mock tidak mengakui hasil nyata (dan sebaliknya tidak campur).
     let cfg = genvora_core::config::Config::local(e.dir.join("storage"));
     let mock = TranslationEngine::new(Arc::new(MockProvider::new()), Duration::from_secs(5));
-    let app3 = genvora_core::build_app_with_engines(cfg, Some(mock), None).await.unwrap();
+    let app3 = genvora_core::build_app_with_engines(cfg, Some(mock)).await.unwrap();
     let (s, _, b) = send(&app3, post(&format!("/api/media/{id}/translate"))).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{}", String::from_utf8_lossy(&b));
     let jid = as_json(&b)["id"].as_str().unwrap().to_string();
@@ -636,70 +588,16 @@ async fn v1_translation_resumes_without_redoing_ok_and_complete_cache_survives_c
     assert!(segment_providers(&t).iter().all(|p| p.as_deref() == Some("mock")), "mulai baru, bukan campur: {t}");
 }
 
-#[tokio::test]
-async fn dubbing_ffprobe_fallback_unsyncable_stays_and_voice_invalidates_cache() {
-    if !ready() { return; }
-    let local = fake_tts("local", |text, _| {
-        if text.contains("uji 1") {
-            Ok(vec![1, 2, 3]) // lolos byte, gagal ffprobe
-        } else if text.contains("uji 2") {
-            Ok(tone_wav(&"kata ".repeat(30), "id", None))
-        } else {
-            Ok(tone_wav(text, "id", None))
-        }
-    });
-    let local2 = fake_tts("local2", |text, _| Ok(tone_wav(text, "id", None)));
-    let f_calls = local2.calls.clone();
-    let tts = TtsEngine::chain(
-        vec![TtsNode::new(Arc::new(local), Duration::from_secs(5)), TtsNode::new(Arc::new(local2), Duration::from_secs(5))],
-        1,
-        Duration::ZERO,
-        None,
-    )
-    .unwrap();
-    let tr = TranslationEngine::new(Arc::new(MockProvider::new()), Duration::from_secs(5));
-    let (e, _eng) = env_engines(Some(tr), Some(tts)).await;
-    let id = media_with_transcript(&e, "h", 8).await;
-    assert_eq!(run_job(&e, &id, &format!("/api/media/{id}/translate")).await["status"], "succeeded");
-    send(&e.app, json_req("PUT", &format!("/api/media/{id}/settings"), json!({"dubbing_enabled": true}))).await;
-
-    let job = run_job(&e, &id, &format!("/api/media/{id}/dub")).await;
-    assert_eq!(job["status"], "succeeded", "{job}");
-    let (_, d) = get_json(&e, &format!("/api/media/{id}/dubbing")).await;
-    assert_eq!(d["schema_version"], 2);
-    assert_eq!(d["segments"].as_array().unwrap().iter().map(|s| s["status"].as_str().unwrap()).collect::<Vec<_>>(), ["ok", "unsyncable", "ok"], "{d}");
-    assert_eq!(segment_providers(&d), [Some("local2".into()), Some("local".into()), Some("local".into())]);
-    assert_eq!(f_calls.lock().unwrap().len(), 1, "ffprobe gagal fallback; unsyncable tidak fallback");
-    assert_eq!(send(&e.app, get(&format!("/api/media/{id}/dubbing/audio"))).await.0, StatusCode::OK);
-    let (_, h) = get_json(&e, "/api/providers/history?capability=tts").await;
-    assert!(h["items"].as_array().unwrap().iter().any(|i| i["provider"] == "local" && i["error_class"] == "invalid"), "{h}");
-    let (_, st) = get_json(&e, "/api/tts").await;
-    assert_eq!(st["providers"].as_array().unwrap().iter().map(|p| p["provider"]["id"].as_str().unwrap()).collect::<Vec<_>>(), ["local", "local2"]);
-
-    // Rantai berubah saja tidak membuang dubbing selesai; suara berubah iya.
-    let cfg = genvora_core::config::Config::local(e.dir.join("storage"));
-    let only2 = TtsEngine::chain(vec![TtsNode::new(Arc::new(fake_tts("local2", |t, _| Ok(tone_wav(t, "id", None)))), Duration::from_secs(5))], 0, Duration::ZERO, None).unwrap();
-    let app2 = genvora_core::build_app_with_engines(cfg, None, Some(only2)).await.unwrap();
-    assert_eq!(send(&app2, post(&format!("/api/media/{id}/dub"))).await.0, StatusCode::CONFLICT);
-    let (s, _, b) = send(&app2, post(&format!("/api/media/{id}/dub?voice=baru"))).await;
-    assert_eq!(s, StatusCode::ACCEPTED, "{}", String::from_utf8_lossy(&b));
-    let jid = as_json(&b)["id"].as_str().unwrap().to_string();
-    assert_eq!(wait_until(&app2, &id, |j| j["id"] == jid.as_str() && done(j)).await["status"], "succeeded");
-    let d = as_json(&send(&app2, get(&format!("/api/media/{id}/dubbing"))).await.2);
-    assert_eq!(d["voice"], "baru");
-    assert!(segment_providers(&d).iter().all(|p| p.as_deref() == Some("local2")));
-}
-
 #[test]
 fn openapi_documents_every_v06_route_and_schema() {
     let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../shared/contracts/openapi.yaml")).unwrap();
-    assert!(spec.contains("version: 0.10.0"));
+    assert!(spec.contains("version: 0.12.0"));
     for path in ["/api/providers", "/api/providers/history"] {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");
     }
-    for schema in ["ProviderRef", "TranslationProviderStatus", "TtsProviderStatus", "ProvidersResponse", "ProviderAttempt", "JobPage", "JobCounts"] {
+    for schema in ["ProviderRef", "TranslationProviderStatus", "ProvidersResponse", "ProviderAttempt", "JobPage", "JobCounts"] {
         assert!(spec.contains(&format!("\n    {schema}:")), "skema {schema} belum ada");
     }
     assert!(spec.contains("resync"), "event SSE resync terdokumentasi");
-    assert!(spec.contains("local2"));
+    assert!(!spec.contains("TtsProviderStatus") && !spec.contains("local2"), "skema/provider lama harus hilang");
 }

@@ -192,26 +192,6 @@ pub async fn probe(path: &Path) -> Result<MediaInfo, String> {
     parse_probe(&run_ffprobe(path).await?)
 }
 
-/// Durasi berkas audio (detik) untuk segmen TTS dan trek dubbing. Berbeda dengan [`probe`],
-/// berkas audio-saja diterima; yang wajib ada adalah track audio dan durasi positif.
-pub async fn probe_duration(path: &Path) -> Result<f64, String> {
-    // Pesan kegagalan ffprobe disamakan dengan probe(); isi audio divalidasi di parse_audio_duration.
-    parse_audio_duration(&run_ffprobe(path).await?)
-}
-
-pub fn parse_audio_duration(v: &Value) -> Result<f64, String> {
-    let streams = v["streams"].as_array().ok_or("Output ffprobe tidak memiliki streams")?;
-    if streams.len() > MAX_STREAMS {
-        return Err("Berkas memiliki terlalu banyak stream".into());
-    }
-    let audio = streams.iter().find(|s| s["codec_type"] == "audio").ok_or("Berkas tidak memiliki track audio")?;
-    let secs = |x: &Value| x.as_str().and_then(|d| d.parse::<f64>().ok());
-    match secs(&v["format"]["duration"]).or_else(|| secs(&audio["duration"])) {
-        Some(d) if d.is_finite() && d > 0.0 && d <= MAX_DURATION_SECS => Ok(d),
-        _ => Err("Durasi audio tidak diketahui".into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,22 +244,6 @@ mod tests {
     }
 
     #[test]
-    fn audio_duration_accepts_audio_only_and_rejects_the_rest() {
-        let v = json!({"streams":[{"codec_type":"audio","codec_name":"pcm_s16le"}],"format":{"duration":"2.500000"}});
-        assert_eq!(parse_audio_duration(&v).unwrap(), 2.5);
-        let v = json!({"streams":[{"codec_type":"audio","duration":"1.25"}],"format":{}});
-        assert_eq!(parse_audio_duration(&v).unwrap(), 1.25, "durasi stream bila format tidak punya");
-        for bad in [
-            json!({"streams":[{"codec_type":"video"}],"format":{"duration":"2.0"}}),
-            json!({"streams":[{"codec_type":"audio"}],"format":{"duration":"0"}}),
-            json!({"streams":[{"codec_type":"audio"}],"format":{}}),
-            json!({"format":{"duration":"2.0"}}),
-        ] {
-            assert!(parse_audio_duration(&bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
     fn rejects_audio_only() {
         let v = json!({"streams":[{"codec_type":"audio","codec_name":"mp3"}],"format":{}});
         assert!(parse_probe(&v).is_err());
@@ -301,7 +265,5 @@ mod tests {
         // Durasi tidak diketahui tetap diterima seperti sebelumnya.
         let v = json!({"streams":[{"codec_type":"video","codec_name":"h264","width":640,"height":360}],"format":{"format_name":"mov,mp4"}});
         assert_eq!(parse_probe(&v).unwrap().duration_secs, None);
-        let v = json!({"streams":[{"codec_type":"audio"}],"format":{"duration":"999999999"}});
-        assert!(parse_audio_duration(&v).is_err(), "durasi audio mustahil ditolak");
     }
 }

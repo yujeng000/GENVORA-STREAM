@@ -6,7 +6,7 @@ merilis atau mendistribusikan biner/arsip apa pun, periksa teks lisensi persis d
 artefak yang benar-benar disertakan, termasuk dependensi transitif dan model.
 
 Kode proyek GenVora-Stream sendiri: **MIT** (lihat `LICENSE`). Model AI, biner FFmpeg/yt-dlp/
-whisper.cpp/llama.cpp/Ollama, dan worker TTS **tidak dibundel** di repo ini; operator
+whisper.cpp/llama.cpp/Ollama **tidak dibundel** di repo ini; operator
 menyiapkannya sendiri dan lisensi pilihannya berlaku.
 
 ## Rust (`core/Cargo.toml`, `Cargo.lock`)
@@ -47,7 +47,7 @@ lockfile, jadi inventaris transitif web juga belum lengkap.
   virtualenv yang benar-benar terpasang.
 - **llama.cpp**: **MIT**.
 
-## Model dan layanan terjemahan/TTS
+## Model dan layanan terjemahan
 
 - **Hy-MT3**: dinyatakan **Apache-2.0** oleh penerbitnya, tetapi audit v0.7 tidak berhasil
   mengekstrak teks `LICENSE.txt` revisi persisnya. **Verifikasi `LICENSE.txt` revisi yang
@@ -59,15 +59,13 @@ lockfile, jadi inventaris transitif web juga belum lengkap.
   model yang dijalankan di dalamnya punya lisensi sendiri-sendiri. Periksa keduanya.
 - **LibreTranslate**: **AGPL-3.0** (layanan terpisah milik operator; adapter proyek hanya
   berbicara HTTP kepadanya).
-- **TTS**: tidak diketahui/dipilih operator. Proyek tidak membundel engine, model, atau suara;
-  `mock` adalah nada sinus buatan proyek. Engine, model, dataset suara, dan keluaran suara
-  pilihan operator dapat membawa batas non-komersial atau atribusi — periksa sebelum dipakai
-  di luar keperluan pribadi.
+- Sejak v0.12.0 proyek tidak lagi punya komponen TTS/dubbing, jadi tidak ada lisensi
+  engine, model, atau suara TTS yang perlu diinventarisasi.
 
 ## Kesimpulan jujur
 
 Tidak ada komponen di atas yang membuat repo ini otomatis boleh dirilis sebagai produk.
 Titik yang paling menentukan sebelum rilis publik atau komersial: SBOM transitif lengkap
 (Rust dan npm), build FFmpeg yang disertakan, artefak yt-dlp, teks lisensi Hy-MT3 revisi
-persis, larangan produksi NLLB, lisensi Ollama + modelnya, AGPL LibreTranslate bila
-disertakan, dan lisensi TTS yang belum dipilih.
+persis, larangan produksi NLLB, lisensi Ollama + modelnya, dan AGPL LibreTranslate bila
+disertakan.

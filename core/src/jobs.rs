@@ -17,7 +17,6 @@ pub enum JobKind {
     Transcribe,
     ImportUrl,
     Translate,
-    Dub,
     ImportCloud,
 }
 
@@ -28,7 +27,6 @@ impl JobKind {
             JobKind::Transcribe => "transcribe",
             JobKind::ImportUrl => "import_url",
             JobKind::Translate => "translate",
-            JobKind::Dub => "dub",
             JobKind::ImportCloud => "import_cloud",
         }
     }
@@ -38,7 +36,6 @@ impl JobKind {
             "transcribe" => Some(JobKind::Transcribe),
             "import_url" => Some(JobKind::ImportUrl),
             "translate" => Some(JobKind::Translate),
-            "dub" => Some(JobKind::Dub),
             "import_cloud" => Some(JobKind::ImportCloud),
             _ => None,
         }
@@ -98,7 +95,7 @@ const COLS: &str = "id, kind, media_id, status, progress, error, attempts, creat
 /// (mis. job versi lebih baru): baris seperti itu dilewati di semua jalur baca/antre dan
 /// tidak diubah (kecuali ikut terhapus bila medianya sendiri dihapus), agar satu baris asing tidak menggagalkan daftar job
 /// atau membuat worker mencoba menjalankan job yang tidak dikenalnya.
-const KNOWN_KINDS: &str = "kind IN ('prepare_playback', 'transcribe', 'import_url', 'translate', 'dub', 'import_cloud')";
+const KNOWN_KINDS: &str = "kind IN ('prepare_playback', 'transcribe', 'import_url', 'translate', 'import_cloud')";
 
 fn conv<E: std::error::Error + Send + Sync + 'static>(i: usize, e: E) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))

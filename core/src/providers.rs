@@ -1,9 +1,9 @@
-//! Infrastruktur bersama rantai provider v0.6 (terjemahan dan TTS).
+//! Infrastruktur rantai provider terjemahan (v0.6, disederhanakan v0.12.0).
 //!
-//! Yang tinggal di sini hanya hal yang benar-benar sama untuk kedua kemampuan:
-//! identitas provider di berkas hasil, circuit breaker per job, riwayat percobaan
-//! di SQLite, cache health singkat, dan pembersihan pesan error. Aturan khusus
-//! kemampuan (batch terjemahan, ffprobe audio) tetap di engine masing-masing.
+//! Yang tinggal di sini: identitas provider di berkas hasil, circuit breaker
+//! per job, riwayat percobaan di SQLite, cache health singkat, dan
+//! pembersihan pesan error. Aturan khusus batch terjemahan tetap di engine
+//! terjemahan.
 //!
 //! Privasi: riwayat dan log terstruktur tidak pernah memuat teks segmen, URL
 //! provider, atau API key. Pesan error dari provider dibersihkan dari ketiganya
@@ -35,20 +35,17 @@ pub const MAX_ERROR_CHARS: usize = 200;
 #[serde(rename_all = "lowercase")]
 pub enum Capability {
     Translation,
-    Tts,
 }
 
 impl Capability {
     pub fn as_str(self) -> &'static str {
         match self {
             Capability::Translation => "translation",
-            Capability::Tts => "tts",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "translation" => Some(Capability::Translation),
-            "tts" => Some(Capability::Tts),
             _ => None,
         }
     }
@@ -242,13 +239,15 @@ impl ProviderSession {
     }
 }
 
-/// Riwayat percobaan terbaru, opsional disaring kemampuan.
+/// Riwayat percobaan terjemahan terbaru. Baris kemampuan lama dari versi
+/// sebelumnya tetap di SQLite (inert, terdorong keluar oleh retensi) tetapi
+/// tidak pernah dikembalikan, termasuk bila filter tidak diberikan.
 pub async fn history(db: &Db, limit: u32, capability: Option<Capability>) -> Result<Vec<ProviderAttempt>, ApiError> {
     let cap = capability.map(|c| c.as_str().to_string());
     db.call(move |c| {
         let mut st = c.prepare(
             "SELECT id, created_at, job_id, media_id, capability, provider, attempt, outcome, error_class, items, succeeded, duration_ms, error \
-             FROM provider_attempts WHERE (?2 IS NULL OR capability = ?2) ORDER BY id DESC LIMIT ?1",
+             FROM provider_attempts WHERE capability = 'translation' AND (?2 IS NULL OR capability = ?2) ORDER BY id DESC LIMIT ?1",
         )?;
         let rows = st
             .query_map(rusqlite::params![limit, cap], |r| {

@@ -2,7 +2,6 @@ import type { EffectiveOptions, ProcessingOptions, VideoOverrides } from '../typ
 
 export const DEFAULT_OPTIONS: ProcessingOptions = {
   translation_enabled: true,
-  dubbing_enabled: false,
   subtitle_mode: 'both',
   target_language: 'id',
   source_language: 'auto',
@@ -10,17 +9,14 @@ export const DEFAULT_OPTIONS: ProcessingOptions = {
 
 /**
  * Aturan yang sama dengan backend (core/src/options.rs):
- * dubbing butuh terjemahan; subtitle terjemahan hanya ada bila terjemahan aktif.
+ * subtitle terjemahan hanya ada bila terjemahan aktif.
  * Preferensi pengguna tidak diubah, hanya nilai efektifnya.
  */
 export function effectiveOptions(o: ProcessingOptions): EffectiveOptions {
   const e = { ...o };
-  if (!e.translation_enabled) {
-    e.dubbing_enabled = false;
-    if (e.subtitle_mode === 'translated' || e.subtitle_mode === 'both') e.subtitle_mode = 'original';
-  }
+  if (!e.translation_enabled && (e.subtitle_mode === 'translated' || e.subtitle_mode === 'both')) e.subtitle_mode = 'original';
   const wantsTranslatedSubs = e.subtitle_mode === 'translated' || e.subtitle_mode === 'both';
-  const playback_mode = e.dubbing_enabled ? 'dubbed' : e.translation_enabled && wantsTranslatedSubs ? 'subtitled' : 'original';
+  const playback_mode = e.translation_enabled && wantsTranslatedSubs ? 'subtitled' : 'original';
   return { ...e, playback_mode };
 }
 
@@ -58,14 +54,13 @@ export function applyOverrides(global: ProcessingOptions, ov: VideoOverrides | n
   const o = { ...global };
   if (!ov) return o;
   if (ov.translation_enabled != null) o.translation_enabled = ov.translation_enabled;
-  if (ov.dubbing_enabled != null) o.dubbing_enabled = ov.dubbing_enabled;
   if (ov.source_language != null) o.source_language = ov.source_language;
   if (ov.target_language != null) o.target_language = ov.target_language;
   if (ov.subtitle_mode != null) o.subtitle_mode = ov.subtitle_mode;
   return o;
 }
 
-export const EMPTY_OVERRIDES: VideoOverrides = { translation_enabled: null, dubbing_enabled: null, source_language: null, target_language: null, subtitle_mode: null };
+export const EMPTY_OVERRIDES: VideoOverrides = { translation_enabled: null, source_language: null, target_language: null, subtitle_mode: null };
 
 /** Ubah satu field override; `null` = ikuti global. Mengembalikan objek baru (input tidak diubah). */
 export function setOverride<K extends keyof VideoOverrides>(current: VideoOverrides | null | undefined, key: K, value: VideoOverrides[K]): VideoOverrides {
