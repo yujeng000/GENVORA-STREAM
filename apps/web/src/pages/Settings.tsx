@@ -88,7 +88,7 @@ export function Settings() {
       <section className="block" aria-label="Provider">
         <h2>Provider terjemahan</h2>
         <p className="muted">
-          Rantai provider, cadangan, dan kuncinya diatur di berkas <code>.env</code> backend, bukan di sini. Kesehatan dan riwayat percobaannya bisa dilihat di{' '}
+          Rantai provider, cadangan, dan kuncinya diatur di berkas <code>.env</code> backend, bukan di sini. Kontrol modul/mesin, kesehatan, dan riwayat percobaannya ada di{' '}
           <Link to="/providers">halaman Provider</Link>.
         </p>
       </section>

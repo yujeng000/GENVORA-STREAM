@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test E2E browser penuh (Playwright + Chromium) untuk v0.12.0 (mencakup v0.1-v0.10).
+"""Test E2E browser penuh (Playwright + Chromium) untuk v0.13.0 (mencakup v0.1-v0.12).
 
 Fase A (tanpa kata sandi): saklar terjemahan (tanpa saklar/jalur dubbing sejak v0.12.0), upload tus (termasuk koneksi diputus di tengah),
 konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, impor dari tautan (yt-dlp palsu), transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
@@ -10,6 +10,9 @@ Fase E (v0.8): HLS tanpa CORS lewat relay, MP4 lintas-origin langsung lalu relay
 tanpa relay; video harus benar-benar maju dan tidak boleh ada pelanggaran CSP.
 Fase F (v0.8): job gagal lalu retry, pembatalan job berjalan, hapus media, 404, semua halaman utama,
 viewport sempit. Fase B ditambah pencabutan sesi setelah kata sandi berubah.
+Fase H (v0.13.0): supervisor satu perintah dengan fixture Whisper/Hy-MT3/Cloud;
+panel Provider membuktikan Matikan/Nyalakan/Restart lewat PID/port/health nyata,
+konfirmasi sesi assisted aktif, port bentrok tidak membunuh proses asing, dan auth.
 Fase G (GenVora-Cloud v1.0.0): modul cloud sungguhan dari repo ini dengan folder unduhan
 fixture lokal; anchor situs resmi TIDAK diklik, tanpa akun, dan route guard memutus +
 mencatat permintaan http/https browser yang bukan ke 127.0.0.1:<port> (hanya itu yang
@@ -27,12 +30,12 @@ Prasyarat: pip install -r tests/end-to-end/requirements.txt && playwright instal
 (`npm install` di apps/web) dan toolchain Rust. Backend dibangun oleh skrip ini, dan apps/web/dist
 dibangun ulang otomatis bila tidak ada atau lebih lama dari sumber web.
 Variabel GENVORA_* warisan dari terminal sengaja dibuang agar konfigurasi pribadi tidak mengubah test.
-Opsional: GENVORA_E2E_PORT / GENVORA_E2E_FILE_PORT / GENVORA_E2E_ENGINE_PORT / GENVORA_E2E_CLOUD_PORT (port lain),
+Opsional: GENVORA_E2E_PORT / GENVORA_E2E_FILE_PORT / GENVORA_E2E_ENGINE_PORT / GENVORA_E2E_CLOUD_PORT / GENVORA_E2E_HYMT3_PORT (port lain),
 GENVORA_E2E_CHROMIUM (path biner Chromium yang sudah ada, sebagai pengganti unduhan Playwright).
 Log backend/mesin/server file disimpan sementara dan ekornya dicetak bila test gagal.
 Jalankan: python3 tests/end-to-end/smoke.py
 """
-import functools, http.server, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+import functools, http.server, json, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.request
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -40,6 +43,7 @@ PORT = int(os.environ.get("GENVORA_E2E_PORT", "18080"))
 FILE_PORT = int(os.environ.get("GENVORA_E2E_FILE_PORT", "18081"))
 ENGINE_PORT = int(os.environ.get("GENVORA_E2E_ENGINE_PORT", "18090"))
 CLOUD_PORT = int(os.environ.get("GENVORA_E2E_CLOUD_PORT", "18091"))
+HYMT3_PORT = int(os.environ.get("GENVORA_E2E_HYMT3_PORT", "18092"))
 CHROMIUM = os.environ.get("GENVORA_E2E_CHROMIUM") or None
 ARTIFACTS = pathlib.Path(os.environ.get("GENVORA_E2E_ARTIFACTS", ROOT / "tests/end-to-end/artifacts"))
 # Konfigurasi GENVORA_* pribadi (provider, kata sandi, storage, ...) tidak boleh bocor ke test;
@@ -772,6 +776,153 @@ cp '{mp4}' "$out"
         check_clean(rec)
         b.close()
     stop(srv); stop(cloud); stop(eng)
+
+    # ===== FASE H: satu perintah + kontrol modul nyata v0.13.0 =====
+    h_storage = tmp / "h"; h_downloads = tmp / "h-downloads"; h_downloads.mkdir()
+    (h_storage / "audio").mkdir(parents=True)
+    whisper_bin = tmp / "h-whisper-cli"; whisper_bin.write_text("#!/bin/sh\nexit 0\n"); whisper_bin.chmod(0o755)
+    whisper_model = tmp / "ggml-fixture.bin"; whisper_model.write_bytes(b"fixture")
+    llama_bin = tmp / "h-llama-server"
+    llama_bin.write_text("""#!/usr/bin/env python3
+import argparse, json, os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+p = argparse.ArgumentParser(); p.add_argument('-m', dest='model', required=True); p.add_argument('--host', default='127.0.0.1'); p.add_argument('--port', type=int, required=True); p.add_argument('--jinja', action='store_true'); p.add_argument('-c', type=int, default=4096); p.add_argument('-a', dest='alias', default='hy-mt3'); p.add_argument('-t', type=int, default=None)
+a = p.parse_args(); alias = 'wrong-alias' if 'wrong' in os.path.basename(a.model) else a.alias
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        value = {'status': 'ok'} if self.path == '/health' else {'data': [{'id': alias}]} if self.path == '/v1/models' else {'error': 'not found'}
+        body = json.dumps(value).encode(); self.send_response(200 if self.path in ('/health', '/v1/models') else 404); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+print('fixture llama ready', flush=True)
+ThreadingHTTPServer((a.host, a.port), H).serve_forever()
+""")
+    llama_bin.chmod(0o755)
+    hymt3_model = tmp / "hy-mt3-fixture.gguf"; hymt3_model.write_bytes(b"fixture")
+    cloud_installed = h_storage / "modules/genvora-cloud/versions/1.0.0"
+    shutil.copytree(ROOT / "modules/genvora-cloud", cloud_installed)
+    (h_storage / "modules/genvora-cloud/state.json").write_text(json.dumps({"current": "1.0.0", "previous": None, "rolled_back_from": None}))
+    srv = start_server(
+        "h",
+        GENVORA_SUPERVISOR="1", GENVORA_REPO_ROOT=str(ROOT), GENVORA_PASSWORD="kata-sandi-e2e",
+        GENVORA_TRANSLATION_PROVIDER="hymt3", GENVORA_TRANSLATION_URL=f"http://127.0.0.1:{HYMT3_PORT}",
+        GENVORA_CLOUD_URL=f"http://127.0.0.1:{CLOUD_PORT}",
+        GENVORA_WHISPERCPP_BIN=str(whisper_bin), GENVORA_WHISPERCPP_MODEL=str(whisper_model),
+        GENVORA_LLAMA_SERVER_BIN=str(llama_bin), GENVORA_HYMT3_MODEL=str(hymt3_model),
+        GENVORA_CLOUD_DOWNLOADS_DIR=str(h_downloads), GENVORA_CLOUD_ASSISTED_STABLE_SECS="1",
+    )
+    def pid_alive(pid):
+        return pathlib.Path(f"/proc/{pid}").exists()
+    def port_open(port):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.3): return True
+        except OSError:
+            return False
+    def health_ok(port, path="/health"):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=1); return True
+        except Exception:
+            return False
+    with sync_playwright() as p:
+        b = launch(p); ctx = b.new_context(); pg = ctx.new_page()
+        rec = watch(pg, "H")
+        assert pg.request.get(BASE + "/api/modules").status == 401, "panel modul harus terautentikasi"
+        pg.goto(BASE + "/providers"); pg.wait_for_selector("input[type=password]", timeout=15000)
+        pg.fill("input[type=password]", "kata-sandi-e2e"); pg.click("button:has-text('Masuk')")
+        pg.wait_for_selector("text=Modul & mesin", timeout=15000)
+        def get_module(module_id):
+            data = pg.request.get(BASE + "/api/modules").json()
+            return next(m for m in data["modules"] if m["id"] == module_id)
+        def wait_module(module_id, state, timeout=30):
+            batas = time.time() + timeout
+            while time.time() < batas:
+                item = get_module(module_id)
+                if item["state"] == state: return item
+                time.sleep(0.25)
+            raise AssertionError(f"modul {module_id} tidak menjadi {state}: {get_module(module_id)}")
+        def row(module_id):
+            return pg.locator(f"[data-module-id='{module_id}']")
+        def wait_chip(module_id, label):
+            pg.wait_for_function(
+                "([id, label]) => document.querySelector(`[data-module-id='${id}'] .chip`)?.textContent === label",
+                arg=[module_id, label], timeout=30000,
+            )
+        initial = {module_id: wait_module(module_id, "ready") for module_id in ("whisper", "hymt3", "cloud")}
+        for module_id, port in (("whisper", ENGINE_PORT), ("hymt3", HYMT3_PORT), ("cloud", CLOUD_PORT)):
+            assert pid_alive(initial[module_id]["pid"]) and port_open(port), module_id
+            wait_chip(module_id, "Siap")
+        assert health_ok(ENGINE_PORT) and health_ok(HYMT3_PORT, "/v1/models")
+        print("OK 29 supervisor menyalakan Whisper, Hy-MT3, Cloud; panel Siap sesudah PID/port/health")
+
+        old_whisper_pid = initial["whisper"]["pid"]
+        row("whisper").locator("button:has-text('Matikan')").click()
+        wait_chip("whisper", "Mati")
+        stopped = get_module("whisper")
+        assert stopped["state"] == "stopped" and not pid_alive(old_whisper_pid)
+        assert not port_open(ENGINE_PORT) and not health_ok(ENGINE_PORT)
+        row("whisper").locator("button:has-text('Nyalakan')").click()
+        wait_chip("whisper", "Siap")
+        started = get_module("whisper")
+        assert started["pid"] != old_whisper_pid and pid_alive(started["pid"])
+        assert port_open(ENGINE_PORT) and health_ok(ENGINE_PORT)
+        print("OK 30 Matikan/Nyalakan Whisper dari panel membuktikan PID hilang/baru, port, dan health")
+
+        old_hymt3_pid = get_module("hymt3")["pid"]
+        row("hymt3").locator("button:has-text('Restart')").click()
+        batas = time.time() + 30
+        while time.time() < batas:
+            item = get_module("hymt3")
+            if item["state"] == "ready" and item["pid"] != old_hymt3_pid: break
+            time.sleep(0.25)
+        assert item["state"] == "ready" and item["pid"] != old_hymt3_pid and not pid_alive(old_hymt3_pid)
+        assert port_open(HYMT3_PORT) and health_ok(HYMT3_PORT, "/v1/models")
+        wait_chip("hymt3", "Siap")
+        print("OK 31 Restart Hy-MT3 membuktikan PID lama berhenti dan PID baru sehat")
+
+        # Sesi assisted aktif: konfirmasi spesifik, Batal tidak mematikan.
+        session = pg.request.post(BASE + "/api/cloud/assisted/sessions", data={"url": "https://www.terabox.com/s/1KodeUjiE2E", "confirm_rights": True})
+        assert session.status == 200, session.text()
+        pg.reload(); pg.wait_for_selector("text=Modul & mesin", timeout=15000); wait_chip("cloud", "Siap")
+        cloud_pid = get_module("cloud")["pid"]
+        row("cloud").locator("button:has-text('Matikan')").click()
+        pg.wait_for_selector("button:has-text('Matikan tetap')", timeout=15000)
+        assert "sesi unduhan terbantu" in pg.locator("main").inner_text().lower()
+        pg.click("button:has-text('Batal')")
+        assert get_module("cloud")["state"] == "ready" and pid_alive(cloud_pid) and port_open(CLOUD_PORT)
+        row("cloud").locator("button:has-text('Matikan')").click()
+        pg.wait_for_selector("button:has-text('Matikan tetap')", timeout=15000)
+        pg.click("button:has-text('Matikan tetap')")
+        wait_chip("cloud", "Mati")
+        assert not pid_alive(cloud_pid) and not port_open(CLOUD_PORT)
+        row("cloud").locator("button:has-text('Nyalakan')").click()
+        wait_chip("cloud", "Siap")
+        assert get_module("cloud")["pid"] != cloud_pid and port_open(CLOUD_PORT)
+        print("OK 32 sesi assisted aktif meminta konfirmasi; Cloud mati/nyala terbukti dari PID dan port")
+
+        # Port bentrok: proses asing identitas salah tidak dibunuh panel.
+        row("hymt3").locator("button:has-text('Matikan')").click(); wait_chip("hymt3", "Mati")
+        wrong_model = tmp / "wrong-fixture.gguf"; wrong_model.write_bytes(b"fixture")
+        foreign = subprocess.Popen([str(llama_bin), "-m", str(wrong_model), "--host", "127.0.0.1", "--port", str(HYMT3_PORT), "--jinja", "-c", "4096", "-a", "hy-mt3"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            batas = time.time() + 15
+            while time.time() < batas and not health_ok(HYMT3_PORT): time.sleep(0.2)
+            assert health_ok(HYMT3_PORT)
+            conflict = wait_module("hymt3", "conflict")
+            assert conflict["pid"] is None
+            pg.reload(); pg.wait_for_selector("text=Modul & mesin", timeout=15000); wait_chip("hymt3", "Port bentrok")
+            assert row("hymt3").locator("button:has-text('Nyalakan')").count() == 0
+            assert foreign.poll() is None and pid_alive(foreign.pid) and health_ok(HYMT3_PORT)
+        finally:
+            foreign.terminate()
+            try: foreign.wait(timeout=5)
+            except subprocess.TimeoutExpired: foreign.kill(); foreign.wait(timeout=5)
+        assert wait_module("hymt3", "stopped")["state"] == "stopped"
+        print("OK 33 port bentrok tampil apa adanya dan proses asing tidak dibunuh")
+        check_clean(rec, allow=("401|/api/modules", "409|/api/modules/cloud/stop"))
+        b.close()
+    stop(srv)
+    assert not port_open(ENGINE_PORT) and not port_open(HYMT3_PORT) and not port_open(CLOUD_PORT), "shutdown Core harus menghentikan modul milik supervisor"
+    print("OK 34 shutdown Core menghentikan semua modul milik supervisor")
+
     print("E2E OK")
 except BaseException:
     save_artifacts()

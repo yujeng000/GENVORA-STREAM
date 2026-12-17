@@ -35,12 +35,12 @@ resmi, atau rilis publik — aplikasi dibangun dari sumber.
 cd GenVora-Stream
 cp .env.example .env        # lalu sunting; jangan commit .env
 (cd apps/web && npm ci)     # persis package-lock.json
-./scripts/dev.sh            # backend 127.0.0.1:8080 + web Vite :5173
+./scripts/genvora.sh        # satu terminal: web Vite :5173 + backend :8080 + modul
 ```
 
 Buka <http://localhost:5173>. Catatan penting soal `.env`: **backend sendiri tidak membaca
 `.env`** — ia hanya membaca environment variable. Yang memuat `.env` adalah
-`scripts/dev.sh`, `engine.sh`, dan `translator.sh` (lewat `lib-env.sh`, yang hanya menerima
+`scripts/genvora.sh`, `dev.sh`, `engine.sh`, `translator.sh`, dan `cloud.sh` (lewat `lib-env.sh`, yang hanya menerima
 `GENVORA_*`, `RUST_LOG`, `FAKE`; variabel yang sudah diekspor di terminal menang).
 Menjalankan `cargo run` atau biner langsung berarti Anda harus mengekspor variabelnya
 sendiri (lihat `docs/DEPLOYMENT.md` untuk systemd).
@@ -62,15 +62,15 @@ Semua worker loopback; jangan membuka port worker ke jaringan.
 
 | Layanan | Bawaan | Cara jalan |
 |---|---|---|
-| Backend | `127.0.0.1:8080` (`GENVORA_BIND`) | `dev.sh` / biner |
-| Web dev (Vite) | `:5173` | `dev.sh` |
-| Mesin transkripsi | `127.0.0.1:8765` (`GENVORA_ENGINE_URL`, `GENVORA_ENGINE_PORT`) | `./scripts/engine.sh` |
-| Hy-MT3 (llama.cpp) | `127.0.0.1:8081` | `./scripts/translator.sh hymt3` |
-| NLLB | `127.0.0.1:8082` | `./scripts/translator.sh nllb` |
+| Backend | `127.0.0.1:8080` (`GENVORA_BIND`) | `genvora.sh` / biner |
+| Web dev (Vite) | `:5173` | `genvora.sh` |
+| Mesin transkripsi | `127.0.0.1:8765` (`GENVORA_ENGINE_URL`) | supervisor `genvora.sh`; manual `engine.sh` |
+| Hy-MT3 (llama.cpp) | `127.0.0.1:8081` | supervisor `genvora.sh`; manual `translator.sh hymt3` |
+| NLLB | `127.0.0.1:8082` | supervisor bila venv+model lokal siap; manual `translator.sh nllb` |
 | Ollama | `127.0.0.1:11434` | `ollama serve` (sendiri) |
 | LibreTranslate | `127.0.0.1:5000` | sendiri |
 
-Transkripsi: `./scripts/engine.sh` (whisper.cpp bawaan, wajib `GENVORA_WHISPERCPP_MODEL`;
+Transkripsi harian: `./scripts/genvora.sh` (manual lama `./scripts/engine.sh`) (whisper.cpp bawaan, wajib `GENVORA_WHISPERCPP_MODEL`;
 `FAKE=1` untuk mesin palsu tanpa model; `GENVORA_WHISPER_BACKEND=faster-whisper` untuk
 cadangan). Folder storage/audio mesin harus sama dengan backend. Terjemahan mati tanpa
 konfigurasi; lihat `providers/translation/README.md` dan `.env.example`. Sejak v0.12.0
@@ -83,9 +83,11 @@ tidak pernah wajib.
 
 Alur yang dipakai pemilik: cadangkan `storage/` dulu (`docs/BACKUP-RESTORE.md`), pastikan
 pohon bersih, `git apply --check` sebelum `git apply`, lalu `./scripts/test.sh`, baru stage
-dan commit sendiri. Untuk v0.12.0 (hapus TTS/dubbing): tidak ada migrasi database, data
-dubbing lama tidak dihapus diam-diam (inert, lihat `docs/DECISIONS.md` #60), dan modul
-GenVora-Cloud tetap v1.0.0 sehingga tidak perlu dipasang ulang. Untuk v0.7 khusus: tidak ada migrasi database, tetapi **semua sesi lama
+dan commit sendiri. Untuk v0.13.0 (satu perintah dan kontrol modul): tidak ada migrasi database, modul
+GenVora-Cloud tetap v1.0.0 rev2 sehingga tidak perlu dipasang ulang, dan sesudah test
+jalankan checklist proses nyata per modul di `docs/V0.13-INSTALL-CHECKLIST.md` sebelum
+commit. Untuk v0.12.0 (hapus TTS/dubbing): tidak ada migrasi database dan data dubbing
+lama tidak dihapus diam-diam (inert, lihat `docs/DECISIONS.md` #60). Untuk v0.7 khusus: tidak ada migrasi database, tetapi **semua sesi lama
 tidak berlaku lagi** — login ulang satu kali itu normal, bukan kerusakan. Bila aplikasi di
 balik reverse proxy dan tiba-tiba menjawab 403 "Host tidak diizinkan", isi
 `GENVORA_ALLOWED_HOSTS` (lihat `docs/DEPLOYMENT.md`).
@@ -94,9 +96,29 @@ balik reverse proxy dan tiba-tiba menjawab 403 "Host tidak diizinkan", isi
 
 - `ffprobe belum terpasang` / konversi gagal: periksa `ffmpeg` dan `libx264` di atas.
 - Pengaturan `.env` tidak berlaku: backend dijalankan langsung tanpa skrip — ekspor
-  variabelnya, atau jalankan lewat `dev.sh`.
+  variabelnya, atau jalankan lewat `genvora.sh`.
 - Mesin transkripsi "folder audio berbeda": samakan `GENVORA_STORAGE_DIR` backend dan mesin.
 - Terjemahan "belum dikonfigurasi": memang mati secara bawaan; isi provider di `.env`
   dan jalankan mesinnya. Halaman Provider menampilkan health tiap provider.
 - Impor tautan gagal dari situs tertentu: wajar, yt-dlp perlu diperbarui dan situs berubah;
   fitur opt-in (`GENVORA_YTDLP_ENABLED=1`) dan wajib konfirmasi hak.
+
+## Satu perintah dan panel modul (v0.13.0)
+
+Sesudah dependensi web terpasang sekali dan `.env` berisi path biner/model lokal yang
+sudah ada, harian cukup:
+
+```bash
+cd ~/Projects/web-ai-video/GenVora-Stream
+./scripts/genvora.sh
+```
+
+Buka <http://localhost:5173>, lalu **Provider → Modul & mesin**. Whisper, Hy-MT3, dan
+GenVora-Cloud terpasang dapat dimatikan, dinyalakan lagi, dan di-restart dari panel.
+**Siap** berarti proses hidup + port menerima koneksi + health identitas lulus; **Mati**
+berarti proses berhenti + port menolak koneksi + health gagal. Pilihan mati hanya selama
+sesi itu. `Ctrl+C` sekali di terminal launcher menutup web, Core, dan modul milik
+supervisor. Bila modul masih jalan dari terminal lama, panel menampilkannya sebagai
+**Jalan dari luar GenVora** dan tidak mematikannya; tutup terminal lama itu sekali.
+Supervisor tidak memasang paket/virtualenv, mengunduh model, memperbarui Cloud, atau
+menjalankan `npm install`; prasyarat yang belum siap tampil apa adanya di panel.

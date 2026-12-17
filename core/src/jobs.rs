@@ -230,6 +230,25 @@ impl JobManager {
             .await
     }
 
+    /// Job aktif per jenis untuk peringatan sebelum modul dimatikan.
+    pub async fn active_counts(&self, kind: JobKind) -> Result<(u64, u64), ApiError> {
+        self.db
+            .call(move |c| {
+                let queued: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM jobs WHERE kind=?1 AND status='queued'",
+                    [kind.as_str()],
+                    |r| r.get(0),
+                )?;
+                let running: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM jobs WHERE kind=?1 AND status='running'",
+                    [kind.as_str()],
+                    |r| r.get(0),
+                )?;
+                Ok((queued.max(0) as u64, running.max(0) as u64))
+            })
+            .await
+    }
+
     /// Menambah job. Bila sudah ada job aktif (queued/running) untuk media+jenis yang sama, job itu dikembalikan.
     pub async fn enqueue(&self, kind: JobKind, media_id: Option<Uuid>) -> Result<Job, ApiError> {
         self.enqueue_with(kind, media_id, None).await

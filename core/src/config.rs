@@ -259,6 +259,31 @@ pub fn translation_from_env(get: EnvGetter) -> Result<TranslationConfig, String>
     Ok(TranslationConfig { timeout_secs, providers, retries, ..Default::default() })
 }
 
+/// Konfigurasi launch supervisor modul (v0.13.0). Nilai ini hanya berasal
+/// dari environment operator yang diteruskan `scripts/genvora.sh`; browser
+/// tidak pernah mengirim command, path, argumen, port, atau environment.
+#[derive(Clone, Debug, Default)]
+pub struct SupervisorConfig {
+    pub enabled: bool,
+    pub repo_root: Option<PathBuf>,
+    pub whisper_backend: String,
+    pub whispercpp_bin: Option<String>,
+    pub whispercpp_model: Option<PathBuf>,
+    pub whispercpp_vad_model: Option<PathBuf>,
+    pub whispercpp_threads: Option<u64>,
+    pub whisper_model: Option<String>,
+    pub whisper_device: Option<String>,
+    pub whisper_compute: Option<String>,
+    pub hymt3_bin: Option<String>,
+    pub hymt3_model: Option<PathBuf>,
+    pub hymt3_ctx: Option<u64>,
+    pub hymt3_threads: Option<u64>,
+    pub nllb_model: Option<String>,
+    pub nllb_threads: Option<u64>,
+    pub cloud_downloads_dir: Option<PathBuf>,
+    pub cloud_stable_secs: Option<u64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub bind: SocketAddr,
@@ -299,6 +324,8 @@ pub struct Config {
     pub cloud_url: Option<String>,
     /// Rahasia lokal opsional Core<->modul cloud, bukan kunci layanan cloud.
     pub cloud_token: Option<Secret>,
+    /// Supervisor proses modul (v0.13.0), mati kecuali launcher mengaktifkannya.
+    pub supervisor: SupervisorConfig,
 }
 
 impl Config {
@@ -329,6 +356,7 @@ impl Config {
             provider_retry_backoff_ms: 1000,
             cloud_url: None,
             cloud_token: None,
+            supervisor: SupervisorConfig { whisper_backend: "whisper.cpp".into(), ..Default::default() },
         }
     }
 
@@ -420,6 +448,41 @@ impl Config {
         c.cloud_token = get("GENVORA_CLOUD_TOKEN").map(Secret::new);
         if let Some(u) = &c.cloud_url {
             crate::cloud::CloudClient::from_url(u, None)?;
+        }
+        let supervisor_num = |k: &str, min: u64, max: u64| -> Result<Option<u64>, String> {
+            Ok(num(k)?.map(|v| v.clamp(min, max)))
+        };
+        c.supervisor = SupervisorConfig {
+            enabled: flag("GENVORA_SUPERVISOR", false),
+            repo_root: get("GENVORA_REPO_ROOT").map(PathBuf::from),
+            whisper_backend: get("GENVORA_WHISPER_BACKEND").unwrap_or_else(|| "whisper.cpp".into()).trim().to_ascii_lowercase(),
+            whispercpp_bin: get("GENVORA_WHISPERCPP_BIN"),
+            whispercpp_model: get("GENVORA_WHISPERCPP_MODEL").map(PathBuf::from),
+            whispercpp_vad_model: get("GENVORA_WHISPERCPP_VAD_MODEL").map(PathBuf::from),
+            whispercpp_threads: supervisor_num("GENVORA_WHISPERCPP_THREADS", 1, 256)?,
+            whisper_model: get("GENVORA_WHISPER_MODEL"),
+            whisper_device: get("GENVORA_WHISPER_DEVICE"),
+            whisper_compute: get("GENVORA_WHISPER_COMPUTE"),
+            hymt3_bin: get("GENVORA_LLAMA_SERVER_BIN"),
+            hymt3_model: get("GENVORA_HYMT3_MODEL").map(PathBuf::from),
+            hymt3_ctx: supervisor_num("GENVORA_HYMT3_CTX", 128, 1_048_576)?,
+            hymt3_threads: supervisor_num("GENVORA_HYMT3_THREADS", 1, 256)?,
+            nllb_model: get("GENVORA_NLLB_MODEL"),
+            nllb_threads: supervisor_num("GENVORA_NLLB_THREADS", 1, 256)?,
+            cloud_downloads_dir: get("GENVORA_CLOUD_DOWNLOADS_DIR").map(PathBuf::from),
+            cloud_stable_secs: supervisor_num("GENVORA_CLOUD_ASSISTED_STABLE_SECS", 0, 60)?,
+        };
+        if c.supervisor.enabled {
+            let root = c.supervisor.repo_root.clone().unwrap_or_else(|| PathBuf::from("."));
+            let root = std::fs::canonicalize(&root)
+                .map_err(|_| "GENVORA_REPO_ROOT tidak ditemukan; jalankan lewat ./scripts/genvora.sh".to_string())?;
+            if !root.join("core/Cargo.toml").is_file() || !root.join("scripts/genvora.sh").is_file() {
+                return Err("GENVORA_REPO_ROOT bukan root repository GenVora; jalankan lewat ./scripts/genvora.sh".into());
+            }
+            c.supervisor.repo_root = Some(root);
+            if !matches!(c.supervisor.whisper_backend.as_str(), "whisper.cpp" | "faster-whisper") {
+                return Err("GENVORA_WHISPER_BACKEND harus whisper.cpp atau faster-whisper".into());
+            }
         }
         warn_legacy_tts_env(raw_env, extra_legacy_names);
         Ok(c)
@@ -549,6 +612,34 @@ mod tests {
         }
         assert!(Config::from_env_with(&g, &[]).is_ok(), "env lama invalid tidak menggagalkan start");
         assert!(legacy_tts_env_names(&getter(&[])).is_empty());
+    }
+
+    #[test]
+    fn supervisor_launch_env_is_operator_only_and_validated() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        let g = getter(&[
+            ("GENVORA_SUPERVISOR", "1"),
+            ("GENVORA_REPO_ROOT", root),
+            ("GENVORA_WHISPER_BACKEND", "whisper.cpp"),
+            ("GENVORA_WHISPERCPP_BIN", "/opt/whisper-cli"),
+            ("GENVORA_WHISPERCPP_MODEL", "/models/ggml.bin"),
+            ("GENVORA_WHISPERCPP_THREADS", "8"),
+            ("GENVORA_LLAMA_SERVER_BIN", "/opt/llama-server"),
+            ("GENVORA_HYMT3_MODEL", "/models/hy.gguf"),
+            ("GENVORA_HYMT3_CTX", "4096"),
+            ("GENVORA_CLOUD_URL", "off"),
+        ]);
+        let c = Config::from_env_with(&g, &[]).unwrap();
+        assert!(c.supervisor.enabled);
+        assert!(c.supervisor.repo_root.unwrap().join("scripts/genvora.sh").is_file());
+        assert_eq!(c.supervisor.whispercpp_threads, Some(8));
+        assert_eq!(c.supervisor.hymt3_ctx, Some(4096));
+        assert!(c.cloud_url.is_none(), "off eksplisit dihormati Core; default Cloud hanya launcher");
+
+        let bad = getter(&[("GENVORA_SUPERVISOR", "1"), ("GENVORA_REPO_ROOT", "/tidak-ada")]);
+        assert!(Config::from_env_with(&bad, &[]).is_err());
+        let off = Config::from_env_with(&getter(&[]), &[]).unwrap();
+        assert!(!off.supervisor.enabled, "Core langsung/test tidak men-spawn modul");
     }
 
     #[test]

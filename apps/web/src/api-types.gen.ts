@@ -2301,6 +2301,366 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/modules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Status modul & mesin (v0.13.0, terautentikasi). Siap hanya sesudah proses milik supervisor hidup, port menerima koneksi, dan health identitas lulus; Mati hanya sesudah proses ter-reap, port menolak koneksi, dan health gagal. Proses terminal lama tampil external dan tidak dapat dimatikan panel. Tanpa command, path model lengkap, environment, token, atau PID asing. */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModulesResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/modules/start-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Nyalakan semua modul terkelola yang mati/gagal; modul siap/eksternal/bentrok dilewati */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["ModuleActionRequest"];
+                };
+            };
+            responses: {
+                /** @description Status sesudah semua percobaan selesai */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModulesResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/modules/{id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: "whisper" | "hymt3" | "nllb" | "cloud" | "ollama" | "libretranslate" | "mock" | "application" | "tools";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Nyalakan satu modul allowlist dan tunggu bukti proses + port + health identitas */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: "whisper" | "hymt3" | "nllb" | "cloud" | "ollama" | "libretranslate" | "mock" | "application" | "tools";
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["ModuleActionRequest"];
+                };
+            };
+            responses: {
+                /** @description Siap */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleStatus"];
+                    };
+                };
+                /** @description Modul tidak dikenal */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+                /** @description Eksternal */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+                /** @description Spawn/health gagal */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/modules/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: "whisper" | "hymt3" | "nllb" | "cloud" | "ollama" | "libretranslate" | "mock" | "application" | "tools";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Matikan grup proses milik supervisor dan buktikan PID hilang, port menolak koneksi, health gagal */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: "whisper" | "hymt3" | "nllb" | "cloud" | "ollama" | "libretranslate" | "mock" | "application" | "tools";
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["ModuleActionRequest"];
+                };
+            };
+            responses: {
+                /** @description Mati terbukti */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleStatus"];
+                    };
+                };
+                /** @description Modul tidak dikenal */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+                /** @description Perlu konfirmasi pekerjaan aktif */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+                /** @description Proses/port/health belum terbukti mati */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/modules/{id}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: "whisper" | "hymt3" | "nllb" | "cloud" | "ollama" | "libretranslate" | "mock" | "application" | "tools";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restart modul milik supervisor; PID lama harus berhenti dan PID baru harus sehat */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: "whisper" | "hymt3" | "nllb" | "cloud" | "ollama" | "libretranslate" | "mock" | "application" | "tools";
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["ModuleActionRequest"];
+                };
+            };
+            responses: {
+                /** @description Siap dengan PID baru */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleStatus"];
+                    };
+                };
+                /** @description Modul tidak dikenal */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+                /** @description Perlu konfirmasi pekerjaan aktif */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+                /** @description Stop/start restart gagal */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/modules/{id}/logs": {
+        parameters: {
+            query?: {
+                /** @description Dibatasi 1..200 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: "whisper" | "hymt3" | "nllb" | "cloud" | "ollama" | "libretranslate" | "mock" | "application" | "tools";
+            };
+            cookie?: never;
+        };
+        /** Log terakhir modul terkelola dari ring buffer memori, terbatas dan tersensor */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Dibatasi 1..200 */
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    id: "whisper" | "hymt3" | "nllb" | "cloud" | "ollama" | "libretranslate" | "mock" | "application" | "tools";
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleLogs"];
+                    };
+                };
+                /** @description limit bukan angka */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Modul tidak dikenal */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+                /** @description Modul hanya status */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModuleErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs": {
         parameters: {
             query?: never;
@@ -2987,6 +3347,56 @@ export interface components {
             succeeded: number;
             duration_ms: number;
             error: string | null;
+        };
+        /** @description Browser hanya boleh mengirim konfirmasi ini; command/path/argumen/port/URL/environment/sinyal ditolak. */
+        ModuleActionRequest: {
+            /** @default false */
+            confirm_active: boolean;
+        };
+        ActiveWork: {
+            running: number;
+            queued: number;
+            assisted_sessions: number;
+        };
+        ModuleStatus: {
+            /** @enum {string} */
+            id: "whisper" | "hymt3" | "nllb" | "cloud" | "ollama" | "libretranslate" | "mock" | "application" | "tools";
+            name: string;
+            /** @enum {string} */
+            control: "managed" | "status_only";
+            /** @enum {string} */
+            state: "ready" | "starting" | "stopping" | "stopped" | "failed" | "external" | "conflict" | "not_configured" | "not_installed" | "status_only";
+            ready: boolean;
+            /** @description host:port loopback/terkonfigurasi; tanpa path atau kredensial */
+            endpoint: string | null;
+            detail: string;
+            /** @description Unix detik proses milik supervisor */
+            started_at: number | null;
+            starting_for_secs: number | null;
+            /** @description Hanya PID proses milik supervisor; PID asing tidak pernah ditampilkan */
+            pid: number | null;
+            active_work: components["schemas"]["ActiveWork"];
+            can_start: boolean;
+            can_stop: boolean;
+            can_restart: boolean;
+            reason: string | null;
+        };
+        ModulesResponse: {
+            supervisor_active: boolean;
+            modules: components["schemas"]["ModuleStatus"][];
+        };
+        ModuleLogs: {
+            id: string;
+            lines: string[];
+        };
+        ModuleErrorResponse: {
+            error: {
+                code: string;
+                message: string;
+            };
+            module: components["schemas"]["ModuleStatus"] | null;
+            active_work?: components["schemas"]["ActiveWork"];
+            requires_confirmation?: boolean;
         };
         Error: {
             error?: {

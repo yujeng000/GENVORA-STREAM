@@ -9,6 +9,7 @@ pub mod error;
 pub mod importer;
 pub mod jobs;
 pub mod media;
+pub mod modules;
 pub mod options;
 pub mod providers;
 pub mod relay;
@@ -53,6 +54,11 @@ pub struct AppState {
     pub tus_busy: Mutex<HashSet<Uuid>>,
     /// Klien modul cloud generik (None bila GENVORA_CLOUD_URL tidak diset).
     pub cloud: Option<cloud::CloudClient>,
+    /// Supervisor proses modul lokal (v0.13.0); tidak men-spawn apa pun
+    /// kecuali launcher mengaktifkan mode supervisor.
+    pub supervisor: Arc<modules::Supervisor>,
+    /// Sesi assisted aktif yang diteruskan Core (id + state saja).
+    pub assisted_sessions: cloud::AssistedSessions,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -89,12 +95,25 @@ pub async fn build_app_with(config: config::Config, provider: Option<Arc<dyn tra
     build_app_with_engines(config, translation).await
 }
 
+/// Seperti [`build_app`], tetapi juga mengembalikan state untuk lifecycle
+/// supervisor di `main` (start modul + shutdown bersih).
+pub async fn build_app_with_state(config: config::Config) -> std::io::Result<(Router, SharedState)> {
+    build_app_internal(config, None).await
+}
+
 /// Injeksi engine utuh (v0.6): jalur test untuk rantai provider suntikan dengan
 /// timeout/retry/backoff per engine. `None` berarti ikuti konfigurasi.
 pub async fn build_app_with_engines(
     config: config::Config,
     translation: Option<translation::TranslationEngine>,
 ) -> std::io::Result<Router> {
+    Ok(build_app_internal(config, translation).await?.0)
+}
+
+async fn build_app_internal(
+    config: config::Config,
+    translation: Option<translation::TranslationEngine>,
+) -> std::io::Result<(Router, SharedState)> {
     let storage = storage::Storage::new(config.storage_dir.clone()).await?;
     storage.cleanup_stale_tus(Duration::from_secs(48 * 3600)).await;
     let db = db::Db::open(&storage.db_path()).map_err(std::io::Error::other)?;
@@ -117,6 +136,7 @@ pub async fn build_app_with_engines(
         .map(|u| cloud::CloudClient::from_url(u, config.cloud_token.clone()))
         .transpose().map_err(std::io::Error::other)?;
     let relay = relay::Relay::new(config.allow_private_urls).map_err(std::io::Error::other)?;
+    let supervisor = modules::Supervisor::new(&config, storage.audio_root(), storage.root().to_path_buf());
     let state: SharedState = Arc::new(AppState {
         config,
         storage,
@@ -132,7 +152,9 @@ pub async fn build_app_with_engines(
         translation,
         tus_busy: Mutex::new(HashSet::new()),
         cloud,
+        supervisor,
+        assisted_sessions: cloud::AssistedSessions::default(),
     });
     worker::spawn_workers(state.clone());
-    Ok(api::router(state))
+    Ok((api::router(state.clone()), state))
 }

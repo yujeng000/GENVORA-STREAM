@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GenVora-Stream Core API
-  version: 0.12.0
+  version: 0.13.0
   description: >
     Sumber kebenaran kontrak antara web (TypeScript), core (Rust) dan, mulai v0.3, engine AI (Python).
     Tipe TypeScript di-generate dengan `npm run gen:api` (apps/web). Test `openapi_documents_every_route`
@@ -349,6 +349,63 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object, required: [items, limit], properties: { items: { type: array, items: { $ref: '#/components/schemas/ProviderAttempt' } }, limit: { type: integer } } } } } }
         '400': { description: limit bukan angka atau capability tidak dikenal }
+  /api/modules:
+    get:
+      summary: >
+        Status modul & mesin (v0.13.0, terautentikasi). Siap hanya sesudah proses
+        milik supervisor hidup, port menerima koneksi, dan health identitas lulus;
+        Mati hanya sesudah proses ter-reap, port menolak koneksi, dan health gagal.
+        Proses terminal lama tampil external dan tidak dapat dimatikan panel.
+        Tanpa command, path model lengkap, environment, token, atau PID asing.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ModulesResponse' } } } }
+  /api/modules/start-all:
+    post:
+      summary: Nyalakan semua modul terkelola yang mati/gagal; modul siap/eksternal/bentrok dilewati
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleActionRequest' } } } }
+      responses:
+        '200': { description: Status sesudah semua percobaan selesai, content: { application/json: { schema: { $ref: '#/components/schemas/ModulesResponse' } } } }
+  /api/modules/{id}/start:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, enum: [whisper, hymt3, nllb, cloud, ollama, libretranslate, mock, application, tools] } }]
+    post:
+      summary: Nyalakan satu modul allowlist dan tunggu bukti proses + port + health identitas
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleActionRequest' } } } }
+      responses:
+        '200': { description: Siap, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleStatus' } } } }
+        '404': { description: Modul tidak dikenal, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+        '409': { description: Eksternal, bentrok, transisi lain, atau prasyarat belum siap, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+        '502': { description: Spawn/health gagal, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+  /api/modules/{id}/stop:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, enum: [whisper, hymt3, nllb, cloud, ollama, libretranslate, mock, application, tools] } }]
+    post:
+      summary: Matikan grup proses milik supervisor dan buktikan PID hilang, port menolak koneksi, health gagal
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleActionRequest' } } } }
+      responses:
+        '200': { description: Mati terbukti, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleStatus' } } } }
+        '404': { description: Modul tidak dikenal, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+        '409': { description: Perlu konfirmasi pekerjaan aktif, eksternal, atau transisi lain, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+        '502': { description: Proses/port/health belum terbukti mati, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+  /api/modules/{id}/restart:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, enum: [whisper, hymt3, nllb, cloud, ollama, libretranslate, mock, application, tools] } }]
+    post:
+      summary: Restart modul milik supervisor; PID lama harus berhenti dan PID baru harus sehat
+      requestBody: { required: false, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleActionRequest' } } } }
+      responses:
+        '200': { description: Siap dengan PID baru, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleStatus' } } } }
+        '404': { description: Modul tidak dikenal, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+        '409': { description: Perlu konfirmasi pekerjaan aktif, eksternal, atau transisi lain, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+        '502': { description: Stop/start restart gagal, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+  /api/modules/{id}/logs:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, enum: [whisper, hymt3, nllb, cloud, ollama, libretranslate, mock, application, tools] } }
+      - { name: limit, in: query, required: false, schema: { type: integer, default: 50 }, description: 'Dibatasi 1..200' }
+    get:
+      summary: Log terakhir modul terkelola dari ring buffer memori, terbatas dan tersensor
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleLogs' } } } }
+        '400': { description: limit bukan angka }
+        '404': { description: Modul tidak dikenal, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
+        '409': { description: Modul hanya status, log tidak dimiliki Core, content: { application/json: { schema: { $ref: '#/components/schemas/ModuleErrorResponse' } } } }
   /api/jobs:
     get:
       summary: >
@@ -826,6 +883,58 @@ components:
         succeeded: { type: integer }
         duration_ms: { type: integer }
         error: { type: [string, 'null'] }
+    ModuleActionRequest:
+      type: object
+      additionalProperties: false
+      description: Browser hanya boleh mengirim konfirmasi ini; command/path/argumen/port/URL/environment/sinyal ditolak.
+      properties:
+        confirm_active: { type: boolean, default: false }
+    ActiveWork:
+      type: object
+      required: [running, queued, assisted_sessions]
+      properties:
+        running: { type: integer }
+        queued: { type: integer }
+        assisted_sessions: { type: integer }
+    ModuleStatus:
+      type: object
+      required: [id, name, control, state, ready, endpoint, detail, started_at, starting_for_secs, pid, active_work, can_start, can_stop, can_restart, reason]
+      properties:
+        id: { type: string, enum: [whisper, hymt3, nllb, cloud, ollama, libretranslate, mock, application, tools] }
+        name: { type: string }
+        control: { type: string, enum: [managed, status_only] }
+        state: { type: string, enum: [ready, starting, stopping, stopped, failed, external, conflict, not_configured, not_installed, status_only] }
+        ready: { type: boolean }
+        endpoint: { type: [string, 'null'], description: 'host:port loopback/terkonfigurasi; tanpa path atau kredensial' }
+        detail: { type: string }
+        started_at: { type: [integer, 'null'], description: Unix detik proses milik supervisor }
+        starting_for_secs: { type: [integer, 'null'] }
+        pid: { type: [integer, 'null'], description: Hanya PID proses milik supervisor; PID asing tidak pernah ditampilkan }
+        active_work: { $ref: '#/components/schemas/ActiveWork' }
+        can_start: { type: boolean }
+        can_stop: { type: boolean }
+        can_restart: { type: boolean }
+        reason: { type: [string, 'null'] }
+    ModulesResponse:
+      type: object
+      required: [supervisor_active, modules]
+      properties:
+        supervisor_active: { type: boolean }
+        modules: { type: array, items: { $ref: '#/components/schemas/ModuleStatus' } }
+    ModuleLogs:
+      type: object
+      required: [id, lines]
+      properties:
+        id: { type: string }
+        lines: { type: array, items: { type: string } }
+    ModuleErrorResponse:
+      type: object
+      required: [error, module]
+      properties:
+        error: { type: object, required: [code, message], properties: { code: { type: string }, message: { type: string } } }
+        module: { anyOf: [{ $ref: '#/components/schemas/ModuleStatus' }, { type: 'null' }] }
+        active_work: { $ref: '#/components/schemas/ActiveWork' }
+        requires_confirmation: { type: boolean }
     Error:
       type: object
       properties: { error: { type: object, properties: { code: { type: string }, message: { type: string } } } }

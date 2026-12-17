@@ -5,7 +5,7 @@
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
 **Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Inventaris audit komponen pihak ketiga ada di [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — bukan SBOM lengkap dan bukan klaim aman-komersial; pemeriksaan sebelum rilis tetap perlu.
-**Versi saat ini:** **v0.12.0**, tahap penghapusan TTS/dubbing di atas v0.10.0 `43c71e7`: panel Dubbing, saklar global/per video, toggle player Asli/Dubbing, rantai TTS di halaman Provider, endpoint TTS/dubbing, provider TTS, job `dub`, dan konfigurasi `GENVORA_TTS_*` dihapus; transkripsi, terjemahan, subtitle, Pustaka, player asli, dan GenVora-Cloud v1.0.0 dipertahankan (modul cloud tidak naik versi dan tidak perlu dipasang ulang). Tanpa migrasi database, tanpa dependensi baru, dan tanpa menghapus data dubbing lama diam-diam — data itu inert dan field JSON lamanya dipertahankan passthrough (Pilihan A, `docs/DECISIONS.md` #59–#60). Nomor v0.11.0 dilewati karena pernah dipakai Generic Media Connector yang dibatalkan dan di-rollback total. Batas penting: **login, metadata, streaming, dan unduhan TeraBox nyata belum terverifikasi** karena kredensial aplikasi resmi tergerbang pengajuan dan proyek ini belum memilikinya; adapter Open Platform nonaktif tanpa kredensial sah operator, sedangkan alur terbantu tidak butuh kredensial aplikasi tetapi baru teruji fixture lokal, belum akun/tautan TeraBox nyata. Lihat [Status v0.12](#status-v012), [Status v0.10](#status-v010), `V0.10-RELEASE-NOTES.md`, `modules/genvora-cloud/README.md`.
+**Versi saat ini:** **v0.13.0**, satu perintah dan kontrol modul di atas v0.12.0 `e815e94`: `./scripts/genvora.sh` menyalakan aplikasi/web, Whisper, Hy-MT3/NLLB terkonfigurasi yang siap lokal, dan GenVora-Cloud terpasang dalam satu terminal; panel **Provider → Modul & mesin** dapat Matikan/Nyalakan/Restart modul milik supervisor dengan bukti proses + port + health identitas, bukan sekadar indikator. Pilihan mati panel hanya selama sesi itu. Cloud tetap v1.0.0 rev2 protokol 1 tanpa pasang ulang, tanpa migrasi database, dan TTS/dubbing tetap terhapus. Batas penting: **login, metadata, streaming, dan unduhan TeraBox nyata belum terverifikasi**; begitu pula model asli dan Firefox/Ubuntu pemilik untuk supervisor v0.13.0 sampai checklist lokal dijalankan. Lihat [Status v0.13](#status-v013), [Status v0.12](#status-v012), `docs/V0.13-CHANGES.md`, dan `modules/genvora-cloud/README.md`.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -17,24 +17,25 @@ Prasyarat: Rust 1.75+, Node.js 20+, FFmpeg (butuh `ffprobe` di PATH), dan Python
 
 ```bash
 cp .env.example .env            # opsional, semua nilai punya default aman
-./scripts/dev.sh                # backend :8080 + web :5173, buka http://localhost:5173
+./scripts/genvora.sh            # satu terminal: web :5173 + Core :8080 + modul terkonfigurasi
 ./scripts/test.sh               # test Rust + Python + web;  E2E=1 ./scripts/test.sh  menambah test browser
 ```
 
 Terjemahan (v0.4) memakai mesin lokal yang Anda pilih; tanpa konfigurasi fitur ini mati dan tidak ada data yang dikirim. Tiga pilihan (detail dan cara memasangnya di `providers/translation/README.md`):
 
-- **Hy-MT3-1.8B** (Tencent, Apache-2.0) lewat llama.cpp: `GENVORA_TRANSLATION_PROVIDER=hymt3` dan `./scripts/translator.sh hymt3`
-- **NLLB-200 distilled 600M** (Meta, lisensi CC-BY-NC) lewat Transformers/PyTorch: `GENVORA_TRANSLATION_PROVIDER=nllb` dan `./scripts/translator.sh nllb`
+- **Hy-MT3-1.8B** (Tencent, Apache-2.0) lewat llama.cpp: `GENVORA_TRANSLATION_PROVIDER=hymt3` dan model GGUF lokal; satu perintah menyalakannya
+- **NLLB-200 distilled 600M** (Meta, lisensi CC-BY-NC) lewat Transformers/PyTorch: `GENVORA_TRANSLATION_PROVIDER=nllb` dan venv+model lokal siap; satu perintah menyalakannya bila terkonfigurasi
 - **Ollama** (runtime; modelnya Anda pilih sendiri): `GENVORA_TRANSLATION_PROVIDER=ollama` dan `GENVORA_TRANSLATION_MODEL=<nama model>`
 
-Transkripsi memakai **whisper.cpp** (bawaan; biner dan model disiapkan sendiri) dan dijalankan terpisah. faster-whisper tersedia sebagai cadangan (`GENVORA_WHISPER_BACKEND=faster-whisper`, memasang dan mengunduh model sendiri):
+Transkripsi memakai **whisper.cpp** (bawaan; biner dan model disiapkan sendiri). Satu perintah menyalakannya dari konfigurasi `.env`; faster-whisper tersedia sebagai cadangan bila virtualenv dan modelnya sudah siap lokal (supervisor tidak memasang atau mengunduh):
 
 ```bash
-GENVORA_WHISPERCPP_MODEL=/path/whisper.cpp/models/ggml-large-v3-turbo.bin ./scripts/engine.sh   # terminal ke-2
-FAKE=1 ./scripts/engine.sh   # mesin palsu untuk mencoba alurnya tanpa model
+# Isi GENVORA_WHISPERCPP_BIN dan GENVORA_WHISPERCPP_MODEL di .env, lalu:
+./scripts/genvora.sh
+# Jalur manual lama tetap ada: ./scripts/engine.sh, ./scripts/translator.sh, ./scripts/cloud.sh, ./scripts/dev.sh
 ```
 
-Langkah lengkap ada di `engines/whisper/README.md`. Pengaturan disimpan di berkas `.env` (salin dari `.env.example`); `dev.sh`, `engine.sh`, dan `translator.sh` membacanya otomatis.
+Langkah lengkap ada di `engines/whisper/README.md`. Pengaturan disimpan di berkas `.env` (salin dari `.env.example`); `genvora.sh`, `dev.sh`, `engine.sh`, `translator.sh`, dan `cloud.sh` membacanya otomatis.
 
 Sejak v0.12.0 tidak ada TTS/dubbing. Variabel `GENVORA_TTS_*` lama di `.env` diabaikan
 (aplikasi tetap start; peringatan hanya menyebut nama variabel, tidak pernah nilainya) dan
@@ -363,6 +364,12 @@ dipertahankan. Tanpa migrasi database dan tanpa menghapus data dubbing lama diam
 (Pilihan A: field JSON lama inert passthrough). Lihat Status v0.12 dan
 `docs/DECISIONS.md` #59–#60.
 
+### v0.13.0: Satu Perintah dan Kontrol Modul ✅ (fixture; laptop pemilik belum)
+`./scripts/genvora.sh` satu terminal, supervisor allowlist di Core, panel Modul & mesin
+di Provider, bukti PID/port/health untuk Siap/Mati/Restart, proses eksternal/bentrok tidak
+dibunuh, konfirmasi job/sesi aktif, log terbatas tersensor. Cloud tetap v1.0.0 rev2
+protokol 1, tanpa migrasi database. Lihat Status v0.13 dan `docs/V0.13-CHANGES.md`.
+
 ### v1.0
 Belum diinstruksikan. Kandidat yang tersisa: SBOM, akses resmi TeraBox, dan keputusan rilis publik.
 
@@ -464,6 +471,26 @@ Belum diinstruksikan. Kandidat yang tersisa: SBOM, akses resmi TeraBox, dan kepu
 - PostgreSQL/Redis: saat kebutuhan meningkat.
 
 ---
+
+## Status v0.13
+
+Satu perintah dan kontrol modul di atas v0.12.0 `e815e94`, versi aplikasi **0.13.0**,
+tanpa migrasi database. `./scripts/genvora.sh` menjalankan web, Core, dan supervisor
+allowlist untuk Whisper, Hy-MT3/NLLB terkonfigurasi yang siap lokal, serta GenVora-Cloud
+terpasang bila tidak eksplisit `off`. Panel **Provider → Modul & mesin** hanya menampilkan
+**Siap** sesudah proses hidup, port menerima koneksi, dan health identitas lulus; **Mati**
+hanya sesudah proses ter-reap, port menolak koneksi, dan health gagal. Restart membuktikan
+PID lama berhenti dan PID baru sehat. Proses terminal lama tampil eksternal dan proses asing
+pada port bentrok tidak dibunuh. Pilihan mati panel tidak disimpan permanen. Ollama,
+LibreTranslate, aplikasi Core/web, dan alat per job hanya status. Cloud tetap v1.0.0 rev2
+protokol 1 tanpa pasang ulang; supervisor tidak memasang paket/virtualenv, mengunduh model,
+memperbarui Cloud, atau menjalankan `npm install`. Script manual lama tetap tersedia.
+
+**Batas jujur:** angka test/E2E fixture final ada di `docs/V0.13-TEST-REPORT.md`. Model
+Whisper/Hy-MT3 asli, Cloud terpasang, Firefox, dan Ubuntu pemilik belum terverifikasi untuk
+v0.13.0 sampai checklist di `docs/V0.13-INSTALL-CHECKLIST.md` dijalankan di laptopnya.
+SIGKILL pada Core/terminal atau komputer mati tidak dapat dijamin bersih, walau grup proses
+dan `PR_SET_PDEATHSIG` mengurangi risiko proses yatim.
 
 ## Status v0.12
 

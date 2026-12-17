@@ -9,6 +9,9 @@ import type {
   Job,
   JobPage,
   MediaRecord,
+  ModuleLogs,
+  ModuleStatus,
+  ModulesResponse,
   ProcessingOptions,
   ProviderAttempt,
   ProvidersResponse,
@@ -26,9 +29,15 @@ import type {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  module?: ModuleStatus | null;
+  requiresConfirmation?: boolean;
+  constructor(message: string, status: number, extra?: { code?: string; module?: ModuleStatus | null; requiresConfirmation?: boolean }) {
     super(message);
     this.status = status;
+    this.code = extra?.code;
+    this.module = extra?.module;
+    this.requiresConfirmation = extra?.requiresConfirmation;
   }
 }
 
@@ -49,12 +58,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     if (res.status === 401 && !PUBLIC_PATHS.includes(path)) notifyUnauthorized();
     let msg = `Permintaan gagal (${res.status})`;
+    let extra: { code?: string; module?: ModuleStatus | null; requiresConfirmation?: boolean } | undefined;
     try {
-      msg = (await res.json())?.error?.message ?? msg;
+      const body = await res.json();
+      msg = body?.error?.message ?? msg;
+      extra = { code: body?.error?.code, module: body?.module, requiresConfirmation: body?.requires_confirmation };
     } catch {
       /* body bukan JSON */
     }
-    throw new ApiError(msg, res.status);
+    throw new ApiError(msg, res.status, extra);
   }
   return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
 }
@@ -114,6 +126,15 @@ export const api = {
   providers: () => request<ProvidersResponse>('/providers'),
   /** Riwayat percobaan provider terjemahan terbaru. */
   providerHistory: (limit = 50) => request<{ items: ProviderAttempt[]; limit: number }>(`/providers/history?limit=${limit}`).then((r) => r.items),
+  /** Modul & mesin (v0.13.0): browser hanya mengirim id enum + aksi/konfirmasi. */
+  modules: () => request<ModulesResponse>('/modules'),
+  moduleStart: (id: ModuleStatus['id']) => request<ModuleStatus>(`/modules/${enc(id)}/start`, json('POST', {})),
+  moduleStop: (id: ModuleStatus['id'], confirmActive = false) =>
+    request<ModuleStatus>(`/modules/${enc(id)}/stop`, json('POST', { confirm_active: confirmActive })),
+  moduleRestart: (id: ModuleStatus['id'], confirmActive = false) =>
+    request<ModuleStatus>(`/modules/${enc(id)}/restart`, json('POST', { confirm_active: confirmActive })),
+  modulesStartAll: () => request<ModulesResponse>('/modules/start-all', json('POST', {})),
+  moduleLogs: (id: ModuleStatus['id'], limit = 50) => request<ModuleLogs>(`/modules/${enc(id)}/logs?limit=${limit}`),
   listJobs: () => request<JobPage>('/jobs').then((r) => r.items),
   /** Satu halaman riwayat job; query-nya dibuat `jobPageQuery` di lib/jobs. */
   listJobPage: (query: string) => request<JobPage>(`/jobs?${query}`),

@@ -121,7 +121,8 @@ async fn openapi_documents_every_route() {
         "/api/jobs/{id}/retry", "/api/events", "/api/relay", "/api/relay/{id}/x",
         "/api/media/{id}/settings", "/api/media/{id}/translate", "/api/media/{id}/translation",
         "/api/media/{id}/subtitle.vtt", "/api/media/{id}/subtitle.srt", "/api/translation",
-        "/api/providers", "/api/providers/history",
+        "/api/providers", "/api/providers/history", "/api/modules", "/api/modules/start-all",
+        "/api/modules/{id}/start", "/api/modules/{id}/stop", "/api/modules/{id}/restart", "/api/modules/{id}/logs",
     ] {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");
     }

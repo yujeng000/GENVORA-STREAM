@@ -5,7 +5,7 @@ use crate::{
     jobs::{Job, JobKind},
     media,
     options::{EffectiveOptions, ProcessingOptions, VideoOverrides, AUTO},
-    cloud, providers, relay, sources, subtitles, transcript, translate, tus, upload,
+    cloud, modules, providers, relay, sources, subtitles, transcript, translate, tus, upload,
     storage::MediaRecord,
     url_guard, SharedState,
 };
@@ -91,6 +91,12 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/translation", get(translation_status))
         .route("/api/providers", get(providers_status))
         .route("/api/providers/history", get(providers_history))
+        .route("/api/modules", get(modules_status))
+        .route("/api/modules/start-all", post(modules_start_all))
+        .route("/api/modules/:id/start", post(module_start))
+        .route("/api/modules/:id/stop", post(module_stop))
+        .route("/api/modules/:id/restart", post(module_restart))
+        .route("/api/modules/:id/logs", get(module_logs))
         .route("/api/jobs", get(list_jobs))
         .route("/api/jobs/:id", get(get_job))
         .route("/api/jobs/:id/cancel", post(cancel_job))
@@ -891,6 +897,217 @@ async fn subtitle_srt(State(st): State<SharedState>, Path(id): Path<String>, axu
 
 /// Rantai terjemahan, hitungan job, konkurensi, dan versi. Tanpa URL, key,
 /// atau biaya/kuota karangan; `/api/health` publik tetap tanpa detail provider.
+
+// ---------- modul & mesin (v0.13.0) ----------
+
+async fn active_work_map(st: &SharedState) -> Result<HashMap<modules::ModuleId, modules::ActiveWork>, ApiError> {
+    let (transcribe_q, transcribe_r) = st.jobs.active_counts(JobKind::Transcribe).await?;
+    let (translate_q, translate_r) = st.jobs.active_counts(JobKind::Translate).await?;
+    let (cloud_q, cloud_r) = st.jobs.active_counts(JobKind::ImportCloud).await?;
+    let mut map = HashMap::new();
+    map.insert(modules::ModuleId::Whisper, modules::ActiveWork { queued: transcribe_q, running: transcribe_r, assisted_sessions: 0 });
+    for id in [modules::ModuleId::Hymt3, modules::ModuleId::Nllb, modules::ModuleId::Ollama, modules::ModuleId::LibreTranslate] {
+        map.insert(id, modules::ActiveWork { queued: translate_q, running: translate_r, assisted_sessions: 0 });
+    }
+    map.insert(modules::ModuleId::Cloud, modules::ActiveWork {
+        queued: cloud_q,
+        running: cloud_r,
+        assisted_sessions: st.assisted_sessions.active_count(),
+    });
+    Ok(map)
+}
+
+async fn modules_status(State(st): State<SharedState>) -> Result<Json<modules::ModulesResponse>, ApiError> {
+    let active = active_work_map(&st).await?;
+    let mut response = st.supervisor.statuses(&active).await;
+    let (ffprobe, ffmpeg) = tool_availability(&st).await;
+    let ytdlp = if st.config.ytdlp_enabled {
+        if ytdlp_installed(&st).await { "yt-dlp terpasang" } else { "yt-dlp belum terpasang" }
+    } else {
+        "yt-dlp dimatikan"
+    };
+    for module in &mut response.modules {
+        if module.id == "tools" {
+            module.detail = format!(
+                "FFmpeg {} · FFprobe {} · {ytdlp}; hanya berjalan saat ada job.",
+                if ffmpeg { "tersedia" } else { "tidak ditemukan" },
+                if ffprobe { "tersedia" } else { "tidak ditemukan" },
+            );
+        }
+    }
+    Ok(Json(response))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ModuleActionReq {
+    #[serde(default)]
+    confirm_active: bool,
+}
+
+fn module_error_response(error: modules::ModuleActionError) -> Response {
+    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let code = if error.status == 404 { "not_found" } else if error.status == 409 { "conflict" } else { "upstream" };
+    (status, Json(json!({
+        "error": { "code": code, "message": error.message },
+        "module": error.module,
+    }))).into_response()
+}
+
+fn parse_module_action_body(body: &axum::body::Bytes) -> Result<ModuleActionReq, Response> {
+    if body.is_empty() {
+        return Ok(ModuleActionReq::default());
+    }
+    serde_json::from_slice(body).map_err(|_| {
+        (StatusCode::BAD_REQUEST, Json(json!({
+            "error": { "code": "bad_request", "message": "Body aksi modul tidak valid; hanya confirm_active yang diterima." },
+            "module": null,
+        }))).into_response()
+    })
+}
+
+fn parse_module_id(raw: &str) -> Result<modules::ModuleId, Response> {
+    modules::ModuleId::parse(raw).ok_or_else(|| {
+        (StatusCode::NOT_FOUND, Json(json!({
+            "error": { "code": "not_found", "message": "Modul tidak dikenal." },
+            "module": null,
+        }))).into_response()
+    })
+}
+
+async fn module_start(
+    State(st): State<SharedState>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(response) = parse_module_action_body(&body) { return response; }
+    let id = match parse_module_id(&id) { Ok(id) => id, Err(response) => return response };
+    let active = match active_work_map(&st).await {
+        Ok(active) => active,
+        Err(error) => return error.into_response(),
+    };
+    match st.supervisor.start(id, active.get(&id).copied().unwrap_or_default()).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => module_error_response(error),
+    }
+}
+
+async fn confirmation_response(
+    st: &SharedState,
+    id: modules::ModuleId,
+    action: &str,
+    active: &HashMap<modules::ModuleId, modules::ActiveWork>,
+) -> Option<Response> {
+    let work = active.get(&id).copied().unwrap_or_default();
+    if work.total() == 0 {
+        return None;
+    }
+    let status = st.supervisor.status(id, work).await?;
+    if status.pid.is_none() {
+        return None;
+    }
+    let impact = match id {
+        modules::ModuleId::Whisper => "Job transkripsi yang berjalan dapat gagal; job antre yang mulai saat Whisper mati juga dapat gagal.".to_string(),
+        modules::ModuleId::Hymt3 | modules::ModuleId::Nllb => {
+            let all = st.supervisor.statuses(active).await;
+            let fallback_ready = all.modules.iter().any(|m| {
+                m.id != id.as_str()
+                    && matches!(m.id.as_str(), "hymt3" | "nllb" | "ollama" | "libretranslate")
+                    && m.ready
+            });
+            if fallback_ready {
+                "Panggilan terjemahan berjalan dapat gagal lalu pindah ke provider cadangan yang siap; segmen tersimpan mengikuti resume yang ada.".into()
+            } else {
+                "Panggilan terjemahan berjalan dapat gagal/retry dan job translate dapat gagal karena tidak ada provider cadangan yang siap; segmen tersimpan mengikuti resume yang ada.".into()
+            }
+        }
+        modules::ModuleId::Cloud => "Sesi unduhan terbantu di memori modul akan hilang dan alur harus dimulai lagi dari tautan; berkas browser yang sudah selesai tetap di folder unduhan. Job impor yang mengklaim/menyalin dapat gagal atau perlu retry, dan sumber tidak dihapus sebelum impor berhasil.".into(),
+        _ => "Pekerjaan aktif dapat gagal.".into(),
+    };
+    let verb = if action == "restart" { "Restart" } else { "Matikan" };
+    Some((StatusCode::CONFLICT, Json(json!({
+        "error": {
+            "code": "confirmation_required",
+            "message": format!("{verb} {} sekarang? Ada {} pekerjaan aktif ({} berjalan, {} antre, {} sesi terbantu). {impact}", status.name, work.total(), work.running, work.queued, work.assisted_sessions),
+        },
+        "module": status,
+        "active_work": work,
+        "requires_confirmation": true,
+    }))).into_response())
+}
+
+async fn module_stop(
+    State(st): State<SharedState>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let id = match parse_module_id(&id) { Ok(id) => id, Err(response) => return response };
+    let confirm = match parse_module_action_body(&body) { Ok(req) => req.confirm_active, Err(response) => return response };
+    let active = match active_work_map(&st).await {
+        Ok(active) => active,
+        Err(error) => return error.into_response(),
+    };
+    if !confirm {
+        if let Some(response) = confirmation_response(&st, id, "stop", &active).await {
+            return response;
+        }
+    }
+    match st.supervisor.stop(id, active.get(&id).copied().unwrap_or_default()).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => module_error_response(error),
+    }
+}
+
+async fn module_restart(
+    State(st): State<SharedState>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let id = match parse_module_id(&id) { Ok(id) => id, Err(response) => return response };
+    let confirm = match parse_module_action_body(&body) { Ok(req) => req.confirm_active, Err(response) => return response };
+    let active = match active_work_map(&st).await {
+        Ok(active) => active,
+        Err(error) => return error.into_response(),
+    };
+    if !confirm {
+        if let Some(response) = confirmation_response(&st, id, "restart", &active).await {
+            return response;
+        }
+    }
+    match st.supervisor.restart(id, active.get(&id).copied().unwrap_or_default()).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => module_error_response(error),
+    }
+}
+
+async fn modules_start_all(
+    State(st): State<SharedState>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(response) = parse_module_action_body(&body) { return response; }
+    let active = match active_work_map(&st).await {
+        Ok(active) => active,
+        Err(error) => return error.into_response(),
+    };
+    Json(st.supervisor.start_all(&active).await).into_response()
+}
+
+async fn module_logs(
+    State(st): State<SharedState>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
+) -> Response {
+    let id = match parse_module_id(&id) { Ok(id) => id, Err(response) => return response };
+    let limit = match query_clamped(&q, "limit", 50, 1, 200) {
+        Ok(limit) => limit as usize,
+        Err(error) => return error.into_response(),
+    };
+    match st.supervisor.logs(id, limit) {
+        Ok(lines) => Json(json!({ "id": id.as_str(), "lines": lines })).into_response(),
+        Err(error) => module_error_response(error),
+    }
+}
+
 async fn providers_status(State(st): State<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),

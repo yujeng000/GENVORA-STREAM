@@ -1,6 +1,6 @@
 [package]
 name = "genvora-core"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 rust-version = "1.75"
 publish = false
@@ -29,6 +29,9 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 http-body-util = "0.1"

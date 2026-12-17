@@ -45,6 +45,12 @@ eksternal, model AI nyata, Firefox/Safari, atau ponsel nyata.
   terjemahan mock otomatis; berkas lama tidak disentuh. Beberapa berkas baru
   menunggu pilihan radio, dan pemantauan bisa dibatalkan. Ini membuktikan
   alur lokalnya, bukan perilaku situs/akun TeraBox nyata.
+- 29–34 (v0.13.0): supervisor Core dengan fixture Whisper (worker Python sungguhan,
+  biner/model dummy), Hy-MT3 (executable fixture `/health` + `/v1/models`), dan salinan
+  GenVora-Cloud terpasang dari repo. Panel Provider membuktikan start otomatis,
+  Matikan/Nyalakan/Restart lewat PID/port/health nyata, konfirmasi sesi assisted aktif,
+  port bentrok tanpa membunuh proses asing, auth, dan shutdown Core menghentikan modul.
+  Ini bukan bukti model asli atau Firefox/Ubuntu pemilik.
 - Setiap fase diperiksa bersih: tanpa `pageerror`, pelanggaran CSP, atau error
   console/jaringan tak terduga. Galat yang sengaja dipicu (mis. unggahan yang
   diputus, kata sandi salah) diizinkan sempit per fase di dalam skrip.
@@ -82,7 +88,7 @@ PATH="$HOME/.venvs/genvora-e2e/bin:$PATH" E2E=1 ./scripts/test.sh
 Tambahkan `GENVORA_E2E_CHROMIUM=...` pada perintah itu bila memakai browser
 terpasang. Port dapat diganti lewat `GENVORA_E2E_PORT`,
 `GENVORA_E2E_FILE_PORT`, `GENVORA_E2E_ENGINE_PORT`, dan
-`GENVORA_E2E_CLOUD_PORT` bila 18080/18081/18090/18091
+`GENVORA_E2E_CLOUD_PORT`, dan `GENVORA_E2E_HYMT3_PORT` bila 18080/18081/18090/18091/18092
 sedang dipakai.
 
 Catatan codec: bahan uji MP4/HLS adalah H.264/AAC dengan sengaja. Bila browser

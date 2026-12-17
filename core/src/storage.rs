@@ -78,6 +78,9 @@ impl Storage {
         Ok(Self { root, rec_lock: Mutex::new(()) })
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     pub fn db_path(&self) -> PathBuf {
         self.root.join("genvora.db")
     }

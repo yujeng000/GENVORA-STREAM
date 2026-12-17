@@ -12,8 +12,9 @@ import {
   sortedChain,
   type ChainNode,
 } from '../lib/providers';
-import { api } from '../services/api';
-import type { JobStatus, ProviderAttempt, ProviderKind, ProvidersResponse, TranslationProviderInfo, TranslationStatus } from '../types';
+import { activeWorkLabel, moduleChipStatus, modulePollMs, startLabel, MODULE_STATE_LABEL, type ModuleAction } from '../lib/modules';
+import { api, ApiError } from '../services/api';
+import type { JobStatus, ModuleStatus, ModulesResponse, ProviderAttempt, ProviderKind, ProvidersResponse, TranslationProviderInfo, TranslationStatus } from '../types';
 
 const JOB_ORDER: JobStatus[] = ['running', 'queued', 'succeeded', 'failed', 'cancelled'];
 
@@ -137,6 +138,151 @@ function TranslationChain({ status }: { status: TranslationStatus }) {
   );
 }
 
+
+export interface ModuleConfirmation {
+  id: ModuleStatus['id'];
+  action: 'stop' | 'restart';
+  message: string;
+}
+
+export interface ModuleLogsView {
+  id: ModuleStatus['id'];
+  lines: string[] | null;
+  error: string | null;
+  loading: boolean;
+}
+
+export interface ModulesPanelProps {
+  data: ModulesResponse | null;
+  error?: string | null;
+  actionError?: string | null;
+  busyIds?: ReadonlySet<string>;
+  startAllBusy?: boolean;
+  confirmation?: ModuleConfirmation | null;
+  logs?: ModuleLogsView | null;
+  onStartAll: () => void;
+  onAction: (id: ModuleStatus['id'], action: ModuleAction) => void;
+  onConfirm: () => void;
+  onCancelConfirm: () => void;
+  onToggleLogs: (id: ModuleStatus['id']) => void;
+}
+
+/**
+ * Panel Modul & mesin. Tidak ada optimistic UI: label hanya berubah dari
+ * status backend sesudah bukti proses + port + health identitas.
+ */
+export function ModulesPanel(props: ModulesPanelProps) {
+  const { data, error, actionError, busyIds, startAllBusy, confirmation, logs, onStartAll, onAction, onConfirm, onCancelConfirm, onToggleLogs } = props;
+  return (
+    <section className="block" aria-label="Modul dan mesin">
+      <div className="block-head">
+        <h2>Modul &amp; mesin</h2>
+        <button className="btn" disabled={!data?.supervisor_active || startAllBusy} onClick={onStartAll}>
+          Nyalakan semua
+        </button>
+      </div>
+      <p className="muted">
+        Satu perintah harian: <code>./scripts/genvora.sh</code>. <strong>Siap</strong> berarti prosesnya hidup, portnya menerima koneksi, dan health check identitasnya
+        lulus. <strong>Mati</strong> berarti prosesnya sudah berhenti, portnya tidak menerima koneksi, dan health-nya gagal. Pilihan mati dari panel hanya berlaku
+        selama sesi ini; perintah berikutnya menyalakan semua lagi.
+      </p>
+      {data && !data.supervisor_active && (
+        <p className="alert" role="status">
+          Supervisor tidak aktif karena aplikasi tidak dijalankan lewat satu perintah. Tutup terminal lama, lalu jalankan <code>./scripts/genvora.sh</code> agar modul
+          bisa dimatikan dan dinyalakan lagi dari panel ini.
+        </p>
+      )}
+      {error && (
+        <p className="alert" role="alert">
+          {error}
+          {data ? ' Menampilkan status modul terakhir yang berhasil dimuat.' : ''}
+        </p>
+      )}
+      {actionError && (
+        <p className="alert" role="alert">
+          {actionError}
+        </p>
+      )}
+      {confirmation && (
+        <div className="alert" role="alert">
+          <p>{confirmation.message}</p>
+          <div className="row-actions">
+            <button className="btn" onClick={onCancelConfirm}>
+              Batal
+            </button>
+            <button className="btn" onClick={onConfirm}>
+              {confirmation.action === 'restart' ? 'Restart tetap' : 'Matikan tetap'}
+            </button>
+          </div>
+        </div>
+      )}
+      {!data && !error && <p className="muted">Memuat status modul…</p>}
+      {data && (
+        <ul className="rows rows-providers rows-modules">
+          {data.modules.map((module) => {
+            const busy = busyIds?.has(module.id) ?? false;
+            const transitioning = module.state === 'starting' || module.state === 'stopping';
+            const active = activeWorkLabel(module);
+            return (
+              <li key={module.id} data-module-id={module.id}>
+                <div className="row-main">
+                  <span>
+                    <strong>{module.name}</strong>{' '}
+                    <span className="chip" data-status={moduleChipStatus(module)}>
+                      {MODULE_STATE_LABEL[module.state]}
+                    </span>
+                  </span>
+                  <span className="muted">
+                    {module.detail}
+                    {module.endpoint ? ` · ${module.endpoint}` : ''}
+                    {module.pid ? ` · PID ${module.pid}` : ''}
+                    {module.starting_for_secs !== null ? ` · menyalakan ${module.starting_for_secs} dtk` : ''}
+                  </span>
+                  {active && <span className="muted">{active}</span>}
+                  {module.reason && <span className={module.state === 'failed' || module.state === 'conflict' ? 'job-error' : 'muted'}>{module.reason}</span>}
+                  {logs?.id === module.id && (
+                    <div className="module-logs">
+                      {logs.loading && <p className="muted">Memuat log…</p>}
+                      {logs.error && (
+                        <p className="alert" role="alert">
+                          {logs.error}
+                        </p>
+                      )}
+                      {logs.lines && (logs.lines.length ? <pre>{logs.lines.join('\n')}</pre> : <p className="muted">Belum ada log untuk sesi ini.</p>)}
+                    </div>
+                  )}
+                </div>
+                <div className="row-actions">
+                  {module.can_start && (
+                    <button className="btn" disabled={busy || transitioning} onClick={() => onAction(module.id, 'start')}>
+                      {startLabel(module)}
+                    </button>
+                  )}
+                  {module.can_stop && (
+                    <button className="btn" disabled={busy || transitioning} onClick={() => onAction(module.id, 'stop')}>
+                      Matikan
+                    </button>
+                  )}
+                  {module.can_restart && (
+                    <button className="btn" disabled={busy || transitioning} onClick={() => onAction(module.id, 'restart')}>
+                      Restart
+                    </button>
+                  )}
+                  {module.control === 'managed' && (
+                    <button className="btn" disabled={logs?.loading && logs.id === module.id} onClick={() => onToggleLogs(module.id)}>
+                      {logs?.id === module.id ? 'Tutup log' : 'Lihat log'}
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export interface ProvidersViewProps {
   data: ProvidersResponse | null;
   history: ProviderAttempt[] | null;
@@ -145,10 +291,11 @@ export interface ProvidersViewProps {
   historyError?: string | null;
   loading?: boolean;
   onRefresh: () => void;
+  modules?: ModulesPanelProps;
 }
 
 /** Halaman Provider presentasional: seluruh state datang dari props. */
-export function ProvidersView({ data, history, error, historyError, loading, onRefresh }: ProvidersViewProps) {
+export function ProvidersView({ data, history, error, historyError, loading, onRefresh, modules }: ProvidersViewProps) {
   return (
     <>
       <h1>Provider</h1>
@@ -168,6 +315,7 @@ export function ProvidersView({ data, history, error, historyError, loading, onR
           {data ? ' Menampilkan data terakhir yang berhasil dimuat.' : ''}
         </p>
       )}
+      {modules && <ModulesPanel {...modules} />}
       {!data && !error && <p className="muted">Memuat status provider…</p>}
       {data && (
         <>
@@ -247,8 +395,25 @@ export function Providers() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [modules, setModules] = useState<ModulesResponse | null>(null);
+  const [modulesError, setModulesError] = useState<string | null>(null);
+  const [moduleActionError, setModuleActionError] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
+  const [startAllBusy, setStartAllBusy] = useState(false);
+  const [confirmation, setConfirmation] = useState<ModuleConfirmation | null>(null);
+  const [moduleLogs, setModuleLogs] = useState<ModuleLogsView | null>(null);
 
   const load = useCallback(() => setReloadKey((k) => k + 1), []);
+
+  const loadModules = useCallback(async () => {
+    try {
+      const next = await api.modules();
+      setModules(next);
+      setModulesError(null);
+    } catch (e) {
+      setModulesError(e instanceof Error ? e.message : 'Status modul tidak dapat dimuat.');
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -282,6 +447,83 @@ export function Providers() {
     };
   }, [reloadKey]);
 
+  useEffect(() => {
+    void loadModules();
+  }, [loadModules, reloadKey]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadModules(), modulePollMs(modules?.modules ?? null, busyIds.size > 0 || startAllBusy));
+    return () => window.clearTimeout(timer);
+  }, [modules, busyIds, startAllBusy, loadModules]);
+
+  const replaceModule = useCallback((status: ModuleStatus) => {
+    setModules((current) =>
+      current ? { ...current, modules: current.modules.map((m) => (m.id === status.id ? status : m)) } : current,
+    );
+  }, []);
+
+  const runModuleAction = useCallback(
+    async (id: ModuleStatus['id'], action: ModuleAction, confirmActive = false) => {
+      setBusyIds((current) => new Set(current).add(id));
+      setModuleActionError(null);
+      try {
+        const status =
+          action === 'start'
+            ? await api.moduleStart(id)
+            : action === 'stop'
+              ? await api.moduleStop(id, confirmActive)
+              : await api.moduleRestart(id, confirmActive);
+        replaceModule(status);
+        setConfirmation(null);
+      } catch (e) {
+        if (e instanceof ApiError) {
+          if (e.module) replaceModule(e.module);
+          if (e.requiresConfirmation && (action === 'stop' || action === 'restart')) {
+            setConfirmation({ id, action, message: e.message });
+          } else {
+            setModuleActionError(e.message);
+          }
+        } else {
+          setModuleActionError(e instanceof Error ? e.message : 'Aksi modul gagal.');
+        }
+      } finally {
+        setBusyIds((current) => {
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
+        void loadModules();
+      }
+    },
+    [loadModules, replaceModule],
+  );
+
+  const runStartAll = useCallback(async () => {
+    setStartAllBusy(true);
+    setModuleActionError(null);
+    try {
+      setModules(await api.modulesStartAll());
+    } catch (e) {
+      setModuleActionError(e instanceof Error ? e.message : 'Nyalakan semua gagal.');
+    } finally {
+      setStartAllBusy(false);
+      void loadModules();
+    }
+  }, [loadModules]);
+
+  const toggleLogs = useCallback(async (id: ModuleStatus['id']) => {
+    setModuleLogs((current) => (current?.id === id ? null : { id, lines: null, error: null, loading: true }));
+    // Baca keadaan terbaru lewat fungsi updater tidak cukup untuk tahu apakah
+    // ini klik tutup; periksa nilai render saat ini dari closure state.
+    if (moduleLogs?.id === id) return;
+    try {
+      const result = await api.moduleLogs(id, 50);
+      setModuleLogs({ id, lines: result.lines, error: null, loading: false });
+    } catch (e) {
+      setModuleLogs({ id, lines: null, error: e instanceof Error ? e.message : 'Log tidak dapat dimuat.', loading: false });
+    }
+  }, [moduleLogs?.id]);
+
   return (
     <ProvidersView
       data={data}
@@ -290,6 +532,22 @@ export function Providers() {
       historyError={historyError}
       loading={loading}
       onRefresh={load}
+      modules={{
+        data: modules,
+        error: modulesError,
+        actionError: moduleActionError,
+        busyIds,
+        startAllBusy,
+        confirmation,
+        logs: moduleLogs,
+        onStartAll: () => void runStartAll(),
+        onAction: (id, action) => void runModuleAction(id, action),
+        onConfirm: () => {
+          if (confirmation) void runModuleAction(confirmation.id, confirmation.action, true);
+        },
+        onCancelConfirm: () => setConfirmation(null),
+        onToggleLogs: (id) => void toggleLogs(id),
+      }}
     />
   );
 }

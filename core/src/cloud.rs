@@ -134,6 +134,36 @@ pub struct AssistedSession {
     pub message: Option<String>,
 }
 
+/// Catatan sesi assisted aktif di memori Core untuk peringatan stop Cloud.
+/// Hanya id buram + state terakhir; URL/kode berbagi tidak pernah dicatat.
+#[derive(Default)]
+pub struct AssistedSessions {
+    inner: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl AssistedSessions {
+    pub fn record(&self, session: &AssistedSession) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if matches!(session.state.as_str(), "waiting" | "downloading" | "ready" | "choice_required" | "claimed") {
+            inner.insert(session.session_id.clone(), session.state.clone());
+        } else {
+            inner.remove(&session.session_id);
+        }
+    }
+    pub fn record_import(&self, session_id: &str) {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).insert(session_id.to_string(), "claimed".into());
+    }
+    pub fn active_count(&self) -> u64 {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).len() as u64
+    }
+    pub fn remove(&self, session_id: &str) {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).remove(session_id);
+    }
+    pub fn clear(&self) {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+}
+
 /// Error terstruktur dari modul, sudah dibersihkan dari token/URL.
 #[derive(Debug)]
 pub struct ModuleError {
@@ -410,6 +440,7 @@ pub async fn assisted_start(State(st): State<SharedState>, Json(req): Json<Assis
         .await
         .map_err(ModuleError::into_api)?;
     validate_session(&session)?;
+    st.assisted_sessions.record(&session);
     if session.open_url.is_none() {
         return Err(ApiError::Upstream("Modul cloud tidak mengembalikan tautan untuk dibuka.".into()));
     }
@@ -427,6 +458,7 @@ pub async fn assisted_get(State(st): State<SharedState>, UrlPath(id): UrlPath<St
     c.verified_health(&st).await.map_err(ModuleError::into_api)?;
     let mut session: AssistedSession = c.call("GET", &format!("/v1/assisted/sessions/{id}"), None).await.map_err(ModuleError::into_api)?;
     validate_session(&session)?;
+    st.assisted_sessions.record(&session);
     session.open_url = None; // tautan hanya pada respons pembuatan sesi
     Ok(Json(session))
 }
@@ -440,6 +472,7 @@ pub async fn assisted_cancel(State(st): State<SharedState>, UrlPath(id): UrlPath
         .await
         .map_err(ModuleError::into_api)?;
     validate_session(&session)?;
+    st.assisted_sessions.record(&session);
     session.open_url = None;
     Ok(Json(session))
 }
@@ -472,6 +505,7 @@ pub async fn assisted_import(State(st): State<SharedState>, UrlPath(id): UrlPath
         .ok_or_else(|| ApiError::BadRequest("Kode bahasa tujuan tidak valid (contoh: id, en, pt-br)".into()))?;
     // Parameter job HANYA empat field ini: URL, nama/path Downloads, dan
     // data sesi layanan tidak pernah masuk DB.
+    st.assisted_sessions.record_import(id);
     let job = st.jobs.enqueue_with(JobKind::ImportCloud, None, Some(json!({
         "session_id": id,
         "candidate_id": req.candidate_id,
@@ -554,15 +588,19 @@ fn cleanup_unfinished(detail: &str) -> String {
 /// retry yang medianya sudah ada: sesi di memori modul yang sudah hilang
 /// (`not_found_or_expired`) tidak bisa dibersihkan lagi, tetapi error lain
 /// apa pun tetap menggagalkan job agar pembersihannya diulang.
-async fn complete_claim(c: &CloudClient, session_id: &str, job: &Job, ignore_missing: bool) -> Result<(), String> {
+async fn complete_claim(st: &SharedState, c: &CloudClient, session_id: &str, job: &Job, ignore_missing: bool) -> Result<(), String> {
     match session_call(c, session_id, "complete", job).await {
         Ok(session) => {
+            st.assisted_sessions.record(&session);
             if session.message.is_some() {
                 tracing::warn!("complete unduhan terbantu sukses dengan pesan sesi; pesan ditampilkan UI lewat GET sesi");
             }
             Ok(())
         }
-        Err(e) if ignore_missing && e.code == "not_found_or_expired" => Ok(()),
+        Err(e) if ignore_missing && e.code == "not_found_or_expired" => {
+            st.assisted_sessions.remove(session_id);
+            Ok(())
+        }
         Err(e) => Err(cleanup_unfinished(&e.message)),
     }
 }
@@ -629,7 +667,7 @@ async fn run_assisted(st: &SharedState, job: &Job, cancel: CancellationToken) ->
             return Err(fail(cleanup_unfinished("modul cloud tidak dikonfigurasi (GENVORA_CLOUD_URL)")));
         };
         c.verified_health(st).await.map_err(|e| fail(cleanup_unfinished(&e.message)))?;
-        complete_claim(c, &session_id, job, true).await.map_err(fail)?;
+        complete_claim(st, c, &session_id, job, true).await.map_err(fail)?;
         maybe_auto_process(st, &rec, &target, auto).await;
         return Ok(());
     }
@@ -641,7 +679,7 @@ async fn run_assisted(st: &SharedState, job: &Job, cancel: CancellationToken) ->
     if cancel.is_cancelled() {
         // Abort idempoten untuk operation job ini tetap dikirim, walau
         // klaimnya belum tentu terdaftar di modul.
-        let _ = session_call(c, &session_id, "abort", job).await;
+        if let Ok(session) = session_call(c, &session_id, "abort", job).await { st.assisted_sessions.record(&session); }
         return Err(RunError::Cancelled);
     }
     // Claim: modul menyalin aman ke tmp-nya; berkas sumber pengguna belum
@@ -660,12 +698,12 @@ async fn run_assisted(st: &SharedState, job: &Job, cancel: CancellationToken) ->
     {
         Ok(r) => r,
         Err(e) => {
-            let _ = session_call(c, &session_id, "abort", job).await;
+            if let Ok(session) = session_call(c, &session_id, "abort", job).await { st.assisted_sessions.record(&session); }
             return Err(e);
         }
     };
     if cancel.is_cancelled() {
-        let _ = session_call(c, &session_id, "abort", job).await;
+        if let Ok(session) = session_call(c, &session_id, "abort", job).await { st.assisted_sessions.record(&session); }
         return Err(RunError::Cancelled);
     }
     let finish = async {
@@ -681,7 +719,7 @@ async fn run_assisted(st: &SharedState, job: &Job, cancel: CancellationToken) ->
     let rec = match finish.await {
         Ok(rec) => rec,
         Err(message) => {
-            let _ = session_call(c, &session_id, "abort", job).await; // tmp klaim dibersihkan modul, sumber utuh
+            if let Ok(session) = session_call(c, &session_id, "abort", job).await { st.assisted_sessions.record(&session); } // tmp klaim dibersihkan modul, sumber utuh
             return Err(fail(message));
         }
     };
@@ -690,7 +728,7 @@ async fn run_assisted(st: &SharedState, job: &Job, cancel: CancellationToken) ->
     let _ = st.jobs.set_media(job.id, rec.id).await;
     // Di sini sesi yang hilang pun gagal: yang mengabaikannya hanya retry
     // yang medianya sudah ada.
-    complete_claim(c, &session_id, job, false).await.map_err(fail)?;
+    complete_claim(st, c, &session_id, job, false).await.map_err(fail)?;
     maybe_auto_process(st, &rec, &target, auto).await;
     Ok(())
 }

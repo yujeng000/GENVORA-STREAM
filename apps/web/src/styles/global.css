@@ -802,3 +802,13 @@ video::cue(.tr) { color: #ffe08a; }
   *, *::before, *::after { transition: none !important; animation: none !important; }
   html { scroll-behavior: auto; }
 }
+
+/* ---------- modul & mesin (v0.13.0) ---------- */
+.rows-modules li { align-items: flex-start; }
+.rows-modules .row-actions { justify-content: flex-end; }
+.module-logs { margin-top: 0.65rem; min-width: 0; }
+.module-logs pre {
+  margin: 0; max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  padding: 0.8rem; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface-inset); color: var(--text-2); font-size: 0.82rem; line-height: 1.45;
+}
