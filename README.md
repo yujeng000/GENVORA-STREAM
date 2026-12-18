@@ -1,4 +1,7 @@
 # GenVora-Stream
+
+[![CI](https://github.com/yujeng000/GENVORA-STREAM/actions/workflows/ci.yml/badge.svg)](https://github.com/yujeng000/GENVORA-STREAM/actions/workflows/ci.yml)
+
 ## Panduan Proyek (revisi 5)
 
 **Konsep:** AI Video Streaming & Translation Platform
@@ -13,7 +16,7 @@ Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang di
 
 ## Mulai Cepat
 
-Prasyarat: Rust 1.75+, Node.js 20+, FFmpeg (butuh `ffprobe` di PATH), dan Python 3.9+ bila ingin transkripsi.
+Prasyarat: Rust 1.75+, Node.js 22.12+ (Node 24 terverifikasi di CI; lihat [`docs/CI.md`](docs/CI.md)), FFmpeg (butuh `ffprobe` di PATH), dan Python 3.9+ bila ingin transkripsi.
 
 ```bash
 cp .env.example .env            # opsional, semua nilai punya default aman

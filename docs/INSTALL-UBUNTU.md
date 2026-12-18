@@ -9,7 +9,8 @@ resmi, atau rilis publik — aplikasi dibangun dari sumber.
 
 - Rust (edisi 2021; `rust-version = "1.75"` dinyatakan, belum diverifikasi ulang di v0.7),
   misalnya lewat rustup.
-- Node.js 20+ dan npm.
+- Node.js 22.12+ dan npm (Node 24 terverifikasi di CI; lockfile web saat ini
+  mensyaratkan Node 22.12+ untuk sebagian tool test).
 - FFmpeg beserta `ffprobe`, **termasuk encoder `libx264`** (dipakai konversi yang butuh
   encode ulang; remux tidak membutuhkannya):
 
