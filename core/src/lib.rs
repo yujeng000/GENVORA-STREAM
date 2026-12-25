@@ -18,7 +18,9 @@ pub mod storage;
 pub mod transcode;
 pub mod transcribe;
 pub mod subtitles;
+pub mod system;
 pub mod transcript;
+pub mod trim;
 pub mod translate;
 pub mod translation;
 pub mod tus;
@@ -59,6 +61,10 @@ pub struct AppState {
     pub supervisor: Arc<modules::Supervisor>,
     /// Sesi assisted aktif yang diteruskan Core (id + state saja).
     pub assisted_sessions: cloud::AssistedSessions,
+    /// Sampel monitoring resource (v0.14.0); cache singkat di dalamnya.
+    pub resources: system::ResourceSampler,
+    /// Paling banyak dua ekstraksi thumbnail FFmpeg bersamaan.
+    pub thumbnail_gate: Arc<tokio::sync::Semaphore>,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -154,6 +160,8 @@ async fn build_app_internal(
         cloud,
         supervisor,
         assisted_sessions: cloud::AssistedSessions::default(),
+        resources: system::ResourceSampler::default(),
+        thumbnail_gate: Arc::new(tokio::sync::Semaphore::new(2)),
     });
     worker::spawn_workers(state.clone());
     Ok((api::router(state.clone()), state))

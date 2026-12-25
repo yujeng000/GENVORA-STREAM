@@ -7,8 +7,8 @@
 **Konsep:** AI Video Streaming & Translation Platform
 **Target aplikasi:** Web-only
 **Status repository:** Publik di GitHub
-**Lisensi:** MIT untuk kode proyek (lihat berkas [`LICENSE`](LICENSE)). Inventaris audit komponen pihak ketiga ada di [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — bukan SBOM lengkap dan bukan klaim aman-komersial; pemeriksaan sebelum rilis tetap perlu.
-**Versi saat ini:** **v0.13.0**, satu perintah dan kontrol modul di atas v0.12.0 `e815e94`: `./scripts/genvora.sh` menyalakan aplikasi/web, Whisper, Hy-MT3/NLLB terkonfigurasi yang siap lokal, dan GenVora-Cloud terpasang dalam satu terminal; panel **Provider → Modul & mesin** dapat Matikan/Nyalakan/Restart modul milik supervisor dengan bukti proses + port + health identitas, bukan sekadar indikator. Pilihan mati panel hanya selama sesi itu. Cloud tetap v1.0.0 rev2 protokol 1 tanpa pasang ulang, tanpa migrasi database, dan TTS/dubbing tetap terhapus. Batas penting: **login, metadata, streaming, dan unduhan TeraBox nyata belum terverifikasi**; begitu pula model asli dan Firefox/Ubuntu pemilik untuk supervisor v0.13.0 sampai checklist lokal dijalankan. Lihat [Status v0.13](#status-v013), [Status v0.12](#status-v012), `docs/V0.13-CHANGES.md`, dan `modules/genvora-cloud/README.md`.
+**Lisensi:** **AGPL-3.0-only** untuk kode proyek sejak v1.0.0 (lihat berkas [`LICENSE`](LICENSE)); Copyright (c) 2026 Ujang Ramadan. Salinan versi sebelum v1.0.0 yang sudah diperoleh di bawah MIT tetap berlisensi MIT; perubahan lisensi ini berlaku untuk v1.0.0 dan sesudahnya. Inventaris audit komponen pihak ketiga ada di [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — bukan SBOM lengkap dan bukan klaim aman-komersial.
+**Versi saat ini:** **v1.0.0** — penutupan resmi garis 0.x, digabung langsung di branch yang sama dari baseline ter-push `d3fe7f4` (sistem v0.13.0 + GenVora-Cloud v1.0.0 rev2 protokol 1 + CI awal). Isinya seluruh v0.15.0 rev2 (dashboard padat Biru Neon Antariksa tanpa maskot, monitoring/thumbnail/statistik asli, hapus dari Antrean, fitur **Potong bagian** simpan-potongan-saja pada Unggah video/Watch) ditambah penutupan rilis: versi sistem 1.0.0, lisensi AGPL-3.0-only, CHANGELOG/SECURITY/CONTRIBUTING, dan audit secret/lisensi/dependensi. Tetap web di Firefox, label Indonesia, satu perintah dan kontrol modul v0.13.0 utuh, Cloud tetap v1.0.0 rev2 protokol 1 tanpa pasang ulang, tanpa Tauri, tanpa dependensi baru, tanpa migrasi database, dan TTS/dubbing tetap terhapus. Batas penting: **fitur potong dengan video panjang pemilik, codec/pratinjau Firefox, dan waktu encode belum terverifikasi lokal**; unduhan TeraBox nyata juga tetap belum terverifikasi. Lihat [`CHANGELOG.md`](CHANGELOG.md), [`V1.0.0-RELEASE-NOTES.md`](V1.0.0-RELEASE-NOTES.md), `docs/V1.0-CHANGES.md`, `docs/V1.0-TEST-REPORT.md`, `docs/V1.0-INSTALL-CHECKLIST.md`, dan `modules/genvora-cloud/README.md`.
 
 Dokumen ini adalah **satu-satunya sumber panduan**. Keputusan arsitektur yang diambil saat revisi ada di [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
@@ -373,6 +373,26 @@ di Provider, bukti PID/port/health untuk Siap/Mati/Restart, proses eksternal/ben
 dibunuh, konfirmasi job/sesi aktif, log terbatas tersensor. Cloud tetap v1.0.0 rev2
 protokol 1, tanpa migrasi database. Lihat Status v0.13 dan `docs/V0.13-CHANGES.md`.
 
+### v0.14.0: Futuristic Botanical AI Command Center + Hapus dari Antrean
+Rombak seluruh UI mengikuti referensi pemilik (sidebar ramping, panel
+glass/HUD, Beranda dashboard padat satu layar rev4 tanpa maskot dengan KPI/grafik/
+Aktivitas Langsung/panel bawah dari data nyata dan panel Status sistem di bawah
+sidebar), monitoring resource asli backend, statistik
+dashboard asli, dan thumbnail frame video asli. Fitur hapus dari Antrean yang
+semula direncanakan v0.13.1 digabung ke paket ini dan tidak dirilis
+terpisah: job selesai/gagal/dibatalkan dapat **Hapus riwayat**, job
+antre/berjalan dapat **Batalkan & hapus**, hanya baris pekerjaan yang
+hilang. Cloud tetap v1.0.0 rev2 protokol 1, tanpa migrasi database, tanpa
+dependensi baru. Lihat `docs/V0.14-CHANGES.md`.
+
+### v0.15.0: Potong Video Offline + Dashboard Rev4
+Satu paket dari `d3fe7f4` berisi seluruh rev4 dan fitur potong bagian:
+pratinjau lokal/garis waktu/manual, mode proses hanya potongan, job
+`trim_video`, badge rentang, statistik dashboard, dan simpan potongan saja
+dengan cleanup sumber hanya sesudah hasil terverifikasi. Cloud tetap
+v1.0.0 rev2 protokol 1, tanpa migrasi database atau dependensi baru.
+Lihat `docs/V0.15-CHANGES.md`.
+
 ### v1.0
 Belum diinstruksikan. Kandidat yang tersisa: SBOM, akses resmi TeraBox, dan keputusan rilis publik.
 
@@ -467,7 +487,7 @@ Belum diinstruksikan. Kandidat yang tersisa: SBOM, akses resmi TeraBox, dan kepu
 
 ## 14. Keputusan yang Belum Dikunci
 
-- Lisensi komponen pihak ketiga (FFmpeg LGPL/GPL, model Whisper). Lisensi kode proyek sudah MIT.
+- Lisensi komponen pihak ketiga (FFmpeg LGPL/GPL, model Whisper). Lisensi kode proyek sejak v1.0.0 adalah AGPL-3.0-only (sebelumnya MIT).
 - Batas upload default (kini 2048 MB, dapat dikonfigurasi).
 - Provider terjemahan nyata/cloud: setelah evaluasi biaya, kualitas, lisensi (mesin terjemahan lokal belum diuji dengan model asli di test otomatis).
 - TeraBox: modul resmi ada (v0.10); kredensial aplikasi, model kepemilikan rahasia server-side untuk aplikasi lokal, dan verifikasi layanan nyata masih terbuka.

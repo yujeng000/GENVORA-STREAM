@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: GenVora-Stream Core API
-  version: 0.13.0
+  version: 1.0.0
   description: >
     Sumber kebenaran kontrak antara web (TypeScript), core (Rust) dan, mulai v0.3, engine AI (Python).
     Tipe TypeScript di-generate dengan `npm run gen:api` (apps/web). Test `openapi_documents_every_route`
@@ -178,7 +178,7 @@ paths:
   /api/tus:
     options: { summary: Kemampuan server tus (Tus-Version, Tus-Extension, Tus-Max-Size), responses: { '204': { description: OK } } }
     post:
-      summary: tus creation. Header Tus-Resumable, Upload-Length, Upload-Metadata (filename base64).
+      summary: "tus creation. Header Tus-Resumable, Upload-Length, Upload-Metadata (filename base64; opsional niat potong trim_start_ms, trim_end_ms, trim_mode, keep_original, target_language, semuanya base64 dan divalidasi ketat). Unggahan potong tidak menjadwalkan penyiapan/transkripsi video utuh."
       responses:
         '201': { description: Dibuat; header Location berisi URL upload }
         '412': { description: Versi tus tidak cocok }
@@ -187,12 +187,12 @@ paths:
     parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
     options: { summary: Kemampuan server tus, responses: { '204': { description: OK } } }
     head:
-      summary: Offset saat ini (Upload-Offset). Setelah selesai juga mengembalikan X-Genvora-Media-Id.
+      summary: Offset saat ini (Upload-Offset). Setelah selesai juga mengembalikan X-Genvora-Media-Id dan, untuk unggahan potong, X-Genvora-Trim-Job-Id atau X-Genvora-Trim-Error; HEAD membuat job potong secara idempoten bila respons final hilang.
       responses: { '200': { description: OK }, '404': { description: Tidak ada } }
     patch:
       summary: Kirim potongan (Content-Type application/offset+octet-stream). Byte terakhir memicu validasi dan pembuatan media.
       responses:
-        '204': { description: Diterima; Upload-Offset baru, dan X-Genvora-Media-Id bila selesai }
+        '204': { description: Diterima; Upload-Offset baru, X-Genvora-Media-Id bila selesai, dan X-Genvora-Trim-Job-Id/X-Genvora-Trim-Error untuk unggahan potong }
         '409': { description: Offset tidak cocok atau upload sedang diproses }
         '413': { description: Melebihi Upload-Length }
         '415': { description: Content-Type salah atau bukan video yang didukung }
@@ -217,6 +217,17 @@ paths:
     get:
       summary: Stream dengan HTTP Range. Menyajikan salinan playback bila ada, selain itu file asli.
       responses: { '200': { description: Penuh }, '206': { description: Sebagian }, '404': { description: Tidak ada } }
+  /api/media/{id}/thumbnail:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    get:
+      summary: >-
+        Thumbnail JPEG dari frame asli video (v0.14.0, terautentikasi). Dibuat
+        malas saat pertama diminta (video lama ikut dapat), lebar maks 640px,
+        di-cache di storage dan ikut terhapus bersama media. Ekstraksi gagal
+        menjawab 404 jujur; tidak ada gambar stok/pengganti.
+      responses:
+        '200': { description: JPEG frame asli, content: { image/jpeg: { schema: { type: string, format: binary } } } }
+        '404': { description: Media tidak ada atau frame tidak dapat diambil }
   /api/media/{id}/prepare:
     parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
     post:
@@ -224,6 +235,22 @@ paths:
       responses:
         '202': { description: Job dibuat atau job aktif dikembalikan, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
         '409': { description: Sudah dapat diputar }
+  /api/media/{id}/trim:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    post:
+      summary: >-
+        Potong bagian video (v0.15.0, terautentikasi). Encode ulang FFmpeg pada
+        titik mulai tepat; hasil adalah media potongan baru. UI selalu memakai
+        keep_original=false (simpan potongan saja): sumber dihapus hanya
+        sesudah potongan terprobe/tercatat dan penjadwalan lanjutan dicoba.
+        Gagal/batal sebelum itu mempertahankan sumber. Hanya satu pekerjaan
+        aktif untuk sumber yang sama.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TrimRequest' } } } }
+      responses:
+        '202': { description: Job trim_video dibuat, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }
+        '400': { description: Rentang atau bahasa tujuan tidak valid }
+        '404': { description: Media tidak ada }
+        '409': { description: Pekerjaan lain aktif untuk sumber ini, atau mode transkripsi untuk video tanpa audio }
   /api/media/{id}/transcribe:
     parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
     post:
@@ -349,6 +376,32 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object, required: [items, limit], properties: { items: { type: array, items: { $ref: '#/components/schemas/ProviderAttempt' } }, limit: { type: integer } } } } } }
         '400': { description: limit bukan angka atau capability tidak dikenal }
+  /api/system/resources:
+    get:
+      summary: >-
+        Monitoring resource mesin lokal dan modul GenVora (v0.14.0,
+        terautentikasi, hanya baca): CPU, RAM, GPU/suhu/VRAM bila sysfs
+        terbaca, disk folder storage, laju network non-loopback, dan
+        CPU/RAM per modul milik supervisor. Metrik yang tidak terbaca adalah
+        null (tidak tersedia), tidak pernah 0 karangan; persen CPU dan laju
+        butuh dua sampel sehingga sampel pertama null. Tanpa daftar/nama
+        proses asing dan tanpa path pribadi.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/SystemResources' } } } }
+
+  /api/dashboard/stats:
+    get:
+      summary: >-
+        Statistik dashboard padat (v0.14.0 rev3, terautentikasi, hanya baca):
+        total job per status dan jenis sepanjang riwayat tersimpan, rata-rata
+        detik sejak job dibuat sampai succeeded (termasuk antre; null bila
+        belum ada), dan hitungan harian per jenis menurut tanggal lokal
+        server. Tanpa judul, path, URL, atau data pribadi.
+      parameters:
+        - { name: days, in: query, required: false, schema: { type: integer, default: 30 }, description: 'Jendela harian, dibatasi 7..90' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/DashboardStats' } } } }
+        '400': { description: days bukan angka }
   /api/modules:
     get:
       summary: >
@@ -425,6 +478,23 @@ paths:
     get:
       summary: Detail job
       responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '404': { description: Tidak ada } }
+    delete:
+      parameters:
+        - name: expected_status
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/JobStatus' }
+          description: Status yang dilihat pengguna; permintaan hapus riwayat terminal tidak boleh menghapus job yang baru di-retry menjadi aktif.
+      summary: >-
+        Hapus satu pekerjaan dari Antrean (digabung v0.14.0). Job terminal/queued dihapus
+        atomik; job running dibatalkan dan ditunggu sampai worker berhenti sebelum
+        barisnya dihapus. Hanya baris job yang hilang: video Pustaka, berkas,
+        transkrip, terjemahan, playback, dan riwayat provider tetap. Sesudah
+        berhasil, SSE mengirim event job_deleted {id}.
+      responses:
+        '204': { description: Baris job terhapus }
+        '404': { description: Job tidak ada atau jenisnya tidak dikenal }
+        '409': { description: Job belum berhenti atau baru berubah/diulang; baris tetap ada }
   /api/jobs/{id}/cancel:
     parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
     post:
@@ -437,14 +507,35 @@ paths:
       responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Job' } } } }, '409': { description: Tidak dapat diulang } }
   /api/events:
     get:
-      summary: "Server-Sent Events. Event `job` berisi objek Job setiap kali status/progres berubah. Event `resync` ({skipped}) berarti klien tertinggal dan harus mengambil ulang GET /api/jobs."
+      summary: "Server-Sent Events. Event `job` berisi objek Job setiap kali status/progres berubah. Event `job_deleted` ({id}) dikirim sesudah baris job benar-benar terhapus. Event `resync` ({skipped}) berarti klien tertinggal dan harus mengambil ulang GET /api/jobs."
       responses: { '200': { description: text/event-stream, content: { text/event-stream: { schema: { type: string } } } } }
 components:
   schemas:
     SubtitleMode: { type: string, enum: [off, original, translated, both] }
     PlaybackMode: { type: string, enum: [original, subtitled] }
     SourceKind: { type: string, enum: [direct, hls, unknown] }
-    JobKind: { type: string, enum: [prepare_playback, transcribe, import_url, translate, import_cloud] }
+    JobKind: { type: string, enum: [prepare_playback, transcribe, import_url, translate, import_cloud, trim_video] }
+    TrimMode: { type: string, enum: [trim_only, trim_transcribe, trim_transcribe_translate] }
+    TrimRequest:
+      type: object
+      required: [start_ms, end_ms, mode]
+      properties:
+        start_ms: { type: integer, minimum: 0, description: Mulai potongan dalam milidetik }
+        end_ms: { type: integer, description: Selesai potongan dalam milidetik; minimal 1 detik sesudah mulai dan tidak melewati durasi probe server (toleransi pembulatan 1 detik di-clamp) }
+        mode: { $ref: '#/components/schemas/TrimMode' }
+        keep_original: { type: boolean, default: false, description: 'UI v0.15.0 selalu false (simpan potongan saja)' }
+        target_language: { type: [string, 'null'], description: Bahasa tujuan untuk mode terjemahan; kosong mengikuti pengaturan efektif }
+    ClipInfo:
+      type: object
+      required: [source_name, start_ms, end_ms, mode, source_kept]
+      properties:
+        source_media_id: { type: [string, 'null'], format: uuid, description: ID sumber hanya selama sumber dipertahankan }
+        source_name: { type: string }
+        start_ms: { type: integer }
+        end_ms: { type: integer }
+        source_duration_ms: { type: [integer, 'null'] }
+        mode: { $ref: '#/components/schemas/TrimMode' }
+        source_kept: { type: boolean }
     JobStatus: { type: string, enum: [queued, running, succeeded, failed, cancelled], description: 'succeeded = completed pada instruksi master; nama proyek dipertahankan demi kompatibilitas' }
     ProcessingOptions:
       type: object
@@ -825,6 +916,7 @@ components:
         transcript: { oneOf: [{ $ref: '#/components/schemas/TranscriptInfo' }, { type: 'null' }], description: Ringkasan transkrip bila sudah dibuat }
         overrides: { oneOf: [{ $ref: '#/components/schemas/VideoOverrides' }, { type: 'null' }], description: Override pengaturan per video (null = ikuti global) }
         translations: { type: array, items: { $ref: '#/components/schemas/TranslationInfo' }, description: Ringkasan terjemahan per bahasa tujuan }
+        clip: { oneOf: [{ $ref: '#/components/schemas/ClipInfo' }, { type: 'null' }], description: Rentang asal bila media ini hasil potong video; tidak ada pada metadata lama }
     Job:
       type: object
       required: [id, kind, media_id, status, progress, error, params, attempts, created_at, updated_at]
@@ -847,6 +939,51 @@ components:
         total: { type: integer, description: Seluruh job yang cocok dengan saringan }
         limit: { type: integer }
         offset: { type: integer }
+
+    DashboardStats:
+      type: object
+      required: [generated_at, days, totals, by_kind, daily]
+      properties:
+        generated_at: { type: integer, description: Unix detik }
+        days: { type: integer }
+        totals:
+          type: object
+          required: [queued, running, succeeded, failed, cancelled, avg_completion_secs]
+          properties:
+            queued: { type: integer }
+            running: { type: integer }
+            succeeded: { type: integer }
+            failed: { type: integer }
+            cancelled: { type: integer }
+            avg_completion_secs: { type: [number, 'null'], description: 'Rata-rata updated_at-created_at job succeeded; null bila belum ada' }
+        by_kind:
+          type: array
+          items:
+            type: object
+            required: [kind, total, succeeded, failed, active, avg_completion_secs]
+            properties:
+              kind: { $ref: '#/components/schemas/JobKind' }
+              total: { type: integer }
+              succeeded: { type: integer }
+              failed: { type: integer }
+              active: { type: integer }
+              avg_completion_secs: { type: [number, 'null'] }
+        daily:
+          type: array
+          description: Hanya hari yang mempunyai job; hari kosong tidak dikirim
+          items:
+            type: object
+            required: [day, prepare_playback, transcribe, import_url, translate, import_cloud, trim_video, failed, total]
+            properties:
+              day: { type: string, description: 'Tanggal lokal server YYYY-MM-DD hari job dibuat' }
+              prepare_playback: { type: integer }
+              transcribe: { type: integer }
+              import_url: { type: integer }
+              translate: { type: integer }
+              import_cloud: { type: integer }
+              trim_video: { type: integer }
+              failed: { type: integer }
+              total: { type: integer }
     JobCounts:
       type: object
       required: [queued, running, succeeded, failed, cancelled]
@@ -883,6 +1020,58 @@ components:
         succeeded: { type: integer }
         duration_ms: { type: integer }
         error: { type: [string, 'null'] }
+    SystemResources:
+      type: object
+      required: [sampled_at, sample_interval_ms, cpu, memory, gpu, disk, network, modules]
+      properties:
+        sampled_at: { type: integer, description: Unix detik sampel }
+        sample_interval_ms: { type: [integer, 'null'], description: 'Jarak ke sampel sebelumnya; null pada sampel pertama' }
+        cpu:
+          type: object
+          required: [percent, logical_cores]
+          properties:
+            percent: { type: [number, 'null'], description: 'Persen sibuk seluruh inti sejak sampel sebelumnya; null sampel pertama/tidak terbaca' }
+            logical_cores: { type: [integer, 'null'] }
+        memory:
+          type: object
+          required: [total_bytes, used_bytes, available_bytes, percent]
+          properties:
+            total_bytes: { type: [integer, 'null'] }
+            used_bytes: { type: [integer, 'null'], description: total dikurangi MemAvailable }
+            available_bytes: { type: [integer, 'null'] }
+            percent: { type: [number, 'null'] }
+        gpu:
+          type: object
+          required: [percent, temperature_c, vram_used_bytes, vram_total_bytes]
+          properties:
+            percent: { type: [number, 'null'], description: 'gpu_busy_percent sysfs amdgpu; null bila tidak terbaca' }
+            temperature_c: { type: [number, 'null'] }
+            vram_used_bytes: { type: [integer, 'null'] }
+            vram_total_bytes: { type: [integer, 'null'] }
+        disk:
+          type: object
+          required: [total_bytes, used_bytes, available_bytes, percent]
+          properties:
+            total_bytes: { type: [integer, 'null'], description: Filesystem folder storage }
+            used_bytes: { type: [integer, 'null'] }
+            available_bytes: { type: [integer, 'null'] }
+            percent: { type: [number, 'null'] }
+        network:
+          type: object
+          required: [rx_bytes_per_sec, tx_bytes_per_sec]
+          properties:
+            rx_bytes_per_sec: { type: [number, 'null'], description: 'Seluruh antarmuka non-loopback; null sampel pertama' }
+            tx_bytes_per_sec: { type: [number, 'null'] }
+        modules:
+          type: array
+          items:
+            type: object
+            required: [id, pid, cpu_percent, memory_bytes]
+            properties:
+              id: { type: string }
+              pid: { type: [integer, 'null'], description: Hanya PID modul milik supervisor atau Core }
+              cpu_percent: { type: [number, 'null'], description: 'Persen satu inti, dapat di atas 100; null belum dua sampel' }
+              memory_bytes: { type: [integer, 'null'], description: VmRSS proses }
     ModuleActionRequest:
       type: object
       additionalProperties: false

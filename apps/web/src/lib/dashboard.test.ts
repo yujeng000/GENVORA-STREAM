@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { activeJob, focusJob, jobPercent, jobSubject, mediaStatusLabel, mediaSummary, orbState, recentActivity, searchItems, TERMINAL_WINDOW_SECS } from './dashboard';
-import type { Job, JobKind, MediaRecord } from '../types';
+import { activeJob, chartPoints, dailySeries, dashboardKpis, focusJob, formatAvgCompletion, jobPercent, jobSubject, liveActivity, mediaStatusLabel, mediaSummary, orbState, recentActivity, relativeTime, searchItems, TERMINAL_WINDOW_SECS } from './dashboard';
+import type { DashboardStats, Job, JobKind, MediaRecord } from '../types';
 
 const job = (o: Partial<Job>): Job => ({
   id: 'j1', kind: 'transcribe', media_id: 'm1', status: 'queued', progress: 0, error: null, params: null, attempts: 0, created_at: 1, updated_at: 1, ...o,
@@ -159,5 +159,59 @@ describe('pencarian header', () => {
   it('tidak ada hasil dan batas jumlah dihormati', () => {
     expect(searchItems('tidak-ada-yang-cocok', items)).toEqual([]);
     expect(searchItems('video', items, 2)).toHaveLength(2);
+  });
+});
+
+
+describe('dashboard padat rev3', () => {
+  const stats: DashboardStats = {
+    generated_at: 1000,
+    days: 30,
+    totals: { queued: 1, running: 2, succeeded: 9, failed: 3, cancelled: 1, avg_completion_secs: 125 },
+    by_kind: [],
+    daily: [
+      { day: '2026-12-22', prepare_playback: 1, transcribe: 2, import_url: 1, translate: 3, import_cloud: 1, trim_video: 2, failed: 1, total: 8 },
+      { day: '2026-11-01', prepare_playback: 0, transcribe: 5, import_url: 0, translate: 0, import_cloud: 0, trim_video: 0, failed: 0, total: 5 },
+    ],
+  };
+
+  it('KPI dari media dan agregat nyata; stats belum termuat bukan nol', () => {
+    const items = [
+      media({ id: 'a', size_bytes: 2048, transcript: { language: 'id', segment_count: 3, duration: 90, model: 'm', created_at: 1 }, translations: [{ target_language: 'en', source_language: 'id', provider: 'mock', providers: [], segment_count: 3, translated_count: 3, failed_count: 0, updated_at: 2 }] }),
+      media({ id: 'b', size_bytes: 1024, info: { container: 'mp4', duration_secs: null, bit_rate: null, video: { codec: 'h264', width: 640, height: 360, fps: 30 }, audio: [] } }),
+    ];
+    expect(dashboardKpis(items, stats)).toMatchObject({
+      totalVideos: 2, originalBytes: 3072, totalDurationSecs: 90, succeeded: 9, failed: 3, active: 3,
+      transcripts: 1, translations: 1, avgCompletionSecs: 125,
+    });
+    expect(dashboardKpis(items, null).succeeded).toBeNull();
+    expect(dashboardKpis([], null)).toMatchObject({ totalVideos: 0, transcripts: 0, avgCompletionSecs: null });
+  });
+
+  it('deret harian mengisi hari kosong dengan nol dan membuang baris di luar jendela', () => {
+    const series = dailySeries(stats, new Date(2026, 11, 22), 30);
+    expect(series).toHaveLength(30);
+    expect(series[29]).toMatchObject({ day: '2026-12-22', transcribe: 2, translate: 3, imports: 2, failed: 1, total: 8 });
+    expect(series.slice(0, 29).every((d) => d.total === 0)).toBe(true);
+    expect(dailySeries(null, new Date(2026, 11, 22), 7).every((d) => d.total === 0)).toBe(true);
+  });
+
+  it('grafik kosong datar di dasar dan format rata-rata/waktu relatif jujur', () => {
+    expect(chartPoints([0, 0, 0], 100, 40, 0)).toBe('0.0,37.0 50.0,37.0 100.0,37.0');
+    expect(chartPoints([0, 2], 100, 40, 2)).toBe('0.0,37.0 100.0,3.0');
+    expect(formatAvgCompletion(null)).toBe('—');
+    expect(formatAvgCompletion(45)).toBe('45 dtk');
+    expect(formatAvgCompletion(125)).toBe('2,1 mnt');
+    expect(relativeTime(1000, 1030)).toBe('baru saja');
+    expect(relativeTime(1000, 1000 + 7200)).toBe('2 jam lalu');
+  });
+
+  it('aktivitas langsung mengutamakan job aktif lalu yang terakhir berubah', () => {
+    const jobs = [
+      job({ id: 'selesai', status: 'succeeded', updated_at: 99 }),
+      job({ id: 'antre', status: 'queued', updated_at: 50 }),
+      job({ id: 'jalan', status: 'running', updated_at: 10 }),
+    ];
+    expect(liveActivity(jobs).map((j) => j.id)).toEqual(['jalan', 'antre', 'selesai']);
   });
 });

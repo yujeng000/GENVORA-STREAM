@@ -5,6 +5,7 @@ import type {
   CloudDeviceStart,
   CloudItem,
   CloudStatus,
+  DashboardStats,
   Health,
   Job,
   JobPage,
@@ -19,10 +20,12 @@ import type {
   RelaySession,
   ResolvedSource,
   SettingsResponse,
+  SystemResources,
   SourceCheck,
   Transcript,
   Translation,
   TranslationStatus,
+  TrimRequest,
   VideoOverrides,
   VideoSettingsResponse,
 } from '../types';
@@ -80,6 +83,10 @@ const enc = encodeURIComponent;
 
 export const api = {
   health: () => request<Health>('/health'),
+  systemResources: () => request<SystemResources>('/system/resources'),
+  dashboardStats: () => request<DashboardStats>('/dashboard/stats?days=30'),
+  /** URL thumbnail frame asli; <img> membawa cookie sesi same-origin. */
+  thumbnailUrl: (id: string) => `/api/media/${enc(id)}/thumbnail`,
   me: () => request<AuthState>('/auth/me'),
   login: (password: string) => request<AuthState>('/auth/login', json('POST', { password })),
   logout: () => request<void>('/auth/logout', json('POST')),
@@ -92,6 +99,7 @@ export const api = {
   getMedia: (id: string) => request<MediaRecord>(`/media/${enc(id)}`),
   deleteMedia: (id: string) => request<void>(`/media/${enc(id)}`, { method: 'DELETE' }),
   prepareMedia: (id: string) => request<Job>(`/media/${enc(id)}/prepare`, json('POST')),
+  trimMedia: (id: string, body: TrimRequest) => request<Job>(`/media/${enc(id)}/trim`, json('POST', body)),
   transcribe: (id: string, language: string | null) => request<Job>(`/media/${enc(id)}/transcribe`, json('POST', { language })),
   getTranscript: (id: string) => request<Transcript>(`/media/${enc(id)}/transcript`),
   deleteTranscript: (id: string) => request<void>(`/media/${enc(id)}/transcript`, { method: 'DELETE' }),
@@ -140,5 +148,7 @@ export const api = {
   listJobPage: (query: string) => request<JobPage>(`/jobs?${query}`),
   cancelJob: (id: string) => request<Job>(`/jobs/${enc(id)}/cancel`, json('POST')),
   retryJob: (id: string) => request<Job>(`/jobs/${enc(id)}/retry`, json('POST')),
+  deleteJob: (id: string, expectedStatus?: string) =>
+    request<void>(`/jobs/${enc(id)}${expectedStatus ? `?expected_status=${enc(expectedStatus)}` : ''}`, { method: 'DELETE' }),
   streamUrl: (id: string) => `/api/media/${enc(id)}/stream`,
 };

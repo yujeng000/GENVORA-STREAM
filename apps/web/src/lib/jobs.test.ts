@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeCount, hostOf, importUrlOf, JOB_KINDS, jobPageQuery, KIND_LABEL, latestJobFor, mergeJobList, needsRefresh, needsTranscriptRefresh, pageInfo, progressLabel, sortJobsForQueue, upsertJob } from './jobs';
+import { activeCount, deleteJobConfirmation, deleteJobLabel, hostOf, importUrlOf, JOB_KINDS, jobPageQuery, KIND_LABEL, latestJobFor, mergeJobList, needsRefresh, needsTranscriptRefresh, pageAfterDelete, pageInfo, progressLabel, removeJob, sortJobsForQueue, upsertJob } from './jobs';
 import type { Job, MediaRecord } from '../types';
 
 const job = (o: Partial<Job>): Job => ({
@@ -122,5 +122,34 @@ describe('riwayat antrean berhalaman (v0.6)', () => {
     expect(pageInfo(60, 25, 50, 10)).toEqual({ page: 3, pages: 3, hasPrev: true, hasNext: false, from: 51, to: 60 });
     expect(pageInfo(0, 25, 0, 0)).toEqual({ page: 1, pages: 1, hasPrev: false, hasNext: false, from: 0, to: 0 });
     expect(pageInfo(25, 25, 0, 25).hasNext).toBe(false);
+  });
+});
+
+
+describe('hapus dari antrean (digabung v0.14.0)', () => {
+  it('label dan konfirmasi per status menyebut video Pustaka tidak ikut dihapus', () => {
+    for (const status of ['succeeded', 'failed', 'cancelled'] as const) {
+      expect(deleteJobLabel(job({ status }))).toBe('Hapus riwayat');
+      expect(deleteJobConfirmation(job({ status }))).toContain('Video di Pustaka tidak ikut dihapus');
+    }
+    for (const status of ['queued', 'running'] as const) {
+      expect(deleteJobLabel(job({ status }))).toBe('Batalkan & hapus');
+      expect(deleteJobConfirmation(job({ status }))).toContain('Batalkan pekerjaan ini');
+      expect(deleteJobConfirmation(job({ status }))).toContain('Video di Pustaka tidak ikut dihapus');
+    }
+  });
+
+  it('removeJob dan snapshot basi tidak menghidupkan job terhapus', () => {
+    const jobs = [job({ id: 'a' }), job({ id: 'b', created_at: 2 })];
+    expect(removeJob(jobs, 'a').map((j) => j.id)).toEqual(['b']);
+    expect(jobs).toHaveLength(2);
+    const merged = mergeJobList(jobs, jobs, new Set(['a']), new Set(['a']));
+    expect(merged.map((j) => j.id)).toEqual(['b']);
+  });
+
+  it('pagination mundur hanya bila item terakhir halaman sesudah halaman pertama dihapus', () => {
+    expect(pageAfterDelete(0, 1)).toBe(0);
+    expect(pageAfterDelete(2, 1)).toBe(1);
+    expect(pageAfterDelete(2, 25)).toBe(2);
   });
 });

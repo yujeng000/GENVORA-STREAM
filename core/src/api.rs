@@ -5,7 +5,7 @@ use crate::{
     jobs::{Job, JobKind},
     media,
     options::{EffectiveOptions, ProcessingOptions, VideoOverrides, AUTO},
-    cloud, modules, providers, relay, sources, subtitles, transcript, translate, tus, upload,
+    cloud, modules, providers, relay, sources, subtitles, system, transcript, translate, trim, tus, upload,
     storage::MediaRecord,
     url_guard, SharedState,
 };
@@ -78,7 +78,9 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/media", get(list_media))
         .route("/api/media/:id", get(get_media).delete(delete_media))
         .route("/api/media/:id/stream", get(stream_media))
+        .route("/api/media/:id/thumbnail", get(media_thumbnail))
         .route("/api/media/:id/prepare", post(prepare_media))
+        .route("/api/media/:id/trim", post(trim_media))
         .route("/api/media/:id/transcribe", post(transcribe_media))
         .route("/api/media/:id/transcript", get(get_transcript).delete(delete_transcript))
         .route("/api/media/:id/transcript.vtt", get(transcript_vtt))
@@ -91,6 +93,8 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/translation", get(translation_status))
         .route("/api/providers", get(providers_status))
         .route("/api/providers/history", get(providers_history))
+        .route("/api/system/resources", get(system_resources))
+        .route("/api/dashboard/stats", get(dashboard_stats))
         .route("/api/modules", get(modules_status))
         .route("/api/modules/start-all", post(modules_start_all))
         .route("/api/modules/:id/start", post(module_start))
@@ -98,7 +102,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/modules/:id/restart", post(module_restart))
         .route("/api/modules/:id/logs", get(module_logs))
         .route("/api/jobs", get(list_jobs))
-        .route("/api/jobs/:id", get(get_job))
+        .route("/api/jobs/:id", get(get_job).delete(delete_job))
         .route("/api/jobs/:id/cancel", post(cancel_job))
         .route("/api/jobs/:id/retry", post(retry_job))
         .route("/api/events", get(events));
@@ -511,8 +515,16 @@ async fn get_media(State(st): State<SharedState>, Path(id): Path<String>) -> Res
     Ok(Json(st.storage.get_record(parse_id(&id)?).await?.ok_or(ApiError::NotFound)?))
 }
 
+async fn ensure_not_trimming(st: &SharedState, id: Uuid) -> Result<(), ApiError> {
+    if st.jobs.active_job(id, JobKind::TrimVideo).await?.is_some() {
+        return Err(ApiError::Conflict("Video ini sedang dipotong. Batalkan pekerjaan Potong video dulu.".into()));
+    }
+    Ok(())
+}
+
 async fn delete_media(State(st): State<SharedState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
     let id = parse_id(&id)?;
+    ensure_not_trimming(&st, id).await?;
     st.jobs.purge_media(id).await?; // hentikan konversi yang sedang menulis ke folder ini
     if st.storage.delete(id).await? {
         Ok(StatusCode::NO_CONTENT)
@@ -531,13 +543,124 @@ async fn stream_media(State(st): State<SharedState>, Path(id): Path<String>, req
     Ok(res)
 }
 
+
+/// Monitoring resource mesin + modul GenVora (v0.14.0), terautentikasi dan
+/// hanya baca. Metrik yang tidak terbaca adalah null; UI menampilkannya
+/// sebagai "tidak tersedia", bukan 0.
+async fn system_resources(State(st): State<SharedState>) -> Json<system::SystemResources> {
+    let mut modules = st.supervisor.pid_snapshot().await;
+    // Baris "application" adalah Core sendiri; modul status-only lain tidak
+    // pernah diberi PID proses asing.
+    for (id, pid) in &mut modules {
+        if id == "application" && pid.is_none() {
+            *pid = Some(std::process::id());
+        }
+    }
+    Json(st.resources.sample(st.storage.root(), &modules))
+}
+
+
+/// Statistik dashboard padat (rev3, terautentikasi, hanya baca): agregat job
+/// nyata agar KPI/grafik akurat melewati batas halaman daftar job.
+async fn dashboard_stats(
+    State(st): State<SharedState>,
+    axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
+) -> Result<Json<crate::jobs::DashboardStats>, ApiError> {
+    let days = query_clamped(&q, "days", 30, 7, 90)?;
+    Ok(Json(st.jobs.dashboard_stats(days).await?))
+}
+
+/// Thumbnail frame asli video (v0.14.0). Dibuat malas saat pertama diminta
+/// (video lama ikut dapat), di-cache di storage/thumbnails/<id>.jpg, dan
+/// ikut terhapus bersama media. Gagal ekstrak -> 404 jujur; UI menampilkan
+/// tile ikon/resolusi/durasi, bukan gambar stok.
+async fn media_thumbnail(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Response, ApiError> {
+    let id = parse_id(&id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let dest = st.storage.thumbnail_path(id);
+    if !thumbnail_cache_valid(&st, &dest).await {
+        let _permit = st.thumbnail_gate.clone().acquire_owned().await.map_err(|_| ApiError::Internal("gerbang thumbnail tertutup".into()))?;
+        // Peminta bersamaan lain mungkin sudah mengisi cache saat kita menunggu.
+        if !thumbnail_cache_valid(&st, &dest).await {
+            generate_thumbnail(&st, &rec, &dest).await?;
+        }
+    }
+    let bytes = tokio::fs::read(&dest).await.map_err(|_| ApiError::NotFound)?;
+    if bytes.is_empty() || bytes.len() as u64 > media::MAX_THUMBNAIL_BYTES || bytes[..3.min(bytes.len())] != [0xFF, 0xD8, 0xFF] {
+        return Err(ApiError::NotFound);
+    }
+    let mut res = bytes.into_response();
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    Ok(res)
+}
+
+/// Cache hanya sah bila berkas biasa (bukan symlink), di dalam folder
+/// thumbnails storage, dan berukuran wajar.
+async fn thumbnail_cache_valid(st: &SharedState, dest: &std::path::Path) -> bool {
+    let Ok(meta) = tokio::fs::symlink_metadata(dest).await else { return false };
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() == 0 || meta.len() > media::MAX_THUMBNAIL_BYTES {
+        return false;
+    }
+    match (tokio::fs::canonicalize(dest).await, tokio::fs::canonicalize(st.storage.thumbnails_dir()).await) {
+        (Ok(file), Ok(dir)) => file.starts_with(dir),
+        _ => false,
+    }
+}
+
+async fn generate_thumbnail(st: &SharedState, rec: &MediaRecord, dest: &std::path::Path) -> Result<(), ApiError> {
+    // Sumber harus berkas biasa di dalam uploads/<id>/; symlink yang
+    // menunjuk keluar storage ditolak, bukan diikuti diam-diam.
+    let source = st.storage.media_file(rec);
+    let source_meta = tokio::fs::symlink_metadata(&source).await.map_err(|_| ApiError::NotFound)?;
+    if !source_meta.is_file() {
+        return Err(ApiError::NotFound);
+    }
+    let canonical_source = tokio::fs::canonicalize(&source).await.map_err(|_| ApiError::NotFound)?;
+    let canonical_dir = tokio::fs::canonicalize(st.storage.media_dir(rec.id)).await.map_err(|_| ApiError::NotFound)?;
+    if !canonical_source.starts_with(&canonical_dir) {
+        return Err(ApiError::NotFound);
+    }
+    tokio::fs::create_dir_all(st.storage.thumbnails_dir()).await?;
+    if let Ok(meta) = tokio::fs::symlink_metadata(dest).await {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            // Cache rusak/symlink tidak ditimpa lewat rename mengikuti tautan.
+            let _ = tokio::fs::remove_file(dest).await;
+        }
+    }
+    let tmp = st.storage.thumbnails_dir().join(format!(".{}-{}.tmp.jpg", rec.id, Uuid::new_v4()));
+    let result = media::extract_thumbnail(&canonical_source, rec.info.duration_secs, &tmp).await;
+    match result {
+        Ok(()) => {
+            tokio::fs::rename(&tmp, dest).await?;
+            Ok(())
+        }
+        Err(_) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            Err(ApiError::NotFound)
+        }
+    }
+}
+
 async fn prepare_media(State(st): State<SharedState>, Path(id): Path<String>) -> Result<(StatusCode, Json<Job>), ApiError> {
     let id = parse_id(&id)?;
+    ensure_not_trimming(&st, id).await?;
     let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
     if rec.browser_playable || rec.playback_file.is_some() {
         return Err(ApiError::Conflict("Video ini sudah dapat diputar di browser".into()));
     }
     Ok((StatusCode::ACCEPTED, Json(st.jobs.enqueue(JobKind::PreparePlayback, Some(id)).await?)))
+}
+
+/// Potong bagian video yang sudah ada (v0.15.0). UI selalu mengirim
+/// keep_original=false: sumber dihapus sesudah potongan terverifikasi.
+async fn trim_media(State(st): State<SharedState>, Path(id): Path<String>, Json(req): Json<trim::TrimRequest>) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let id = parse_id(&id)?;
+    let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
+    let job = trim::enqueue_trim(&st, &rec, &req, Uuid::new_v4()).await?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
 // ---------- transkrip ----------
@@ -550,6 +673,7 @@ struct TranscribeReq {
 
 async fn transcribe_media(State(st): State<SharedState>, Path(id): Path<String>, Json(req): Json<TranscribeReq>) -> Result<(StatusCode, Json<Job>), ApiError> {
     let id = parse_id(&id)?;
+    ensure_not_trimming(&st, id).await?;
     if st.engine.is_none() {
         return Err(ApiError::Disabled("Mesin transkripsi tidak dikonfigurasi (GENVORA_ENGINE_URL).".into()));
     }
@@ -656,6 +780,21 @@ async fn get_job(State(st): State<SharedState>, Path(id): Path<String>) -> Resul
     Ok(Json(st.jobs.get(parse_id(&id)?).await?.ok_or(ApiError::NotFound)?))
 }
 
+async fn delete_job(
+    State(st): State<SharedState>,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
+) -> Result<StatusCode, ApiError> {
+    let expected = match q.get("expected_status").map(|v| v.trim()) {
+        None | Some("") => None,
+        Some(v) => Some(crate::jobs::JobStatus::parse(v).ok_or_else(|| {
+            ApiError::BadRequest("expected_status harus queued, running, succeeded, failed, atau cancelled".into())
+        })?),
+    };
+    st.jobs.delete_expected(parse_id(&id)?, expected).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn cancel_job(State(st): State<SharedState>, Path(id): Path<String>) -> Result<Json<Job>, ApiError> {
     Ok(Json(st.jobs.cancel(parse_id(&id)?).await?))
 }
@@ -673,10 +812,11 @@ async fn retry_job(State(st): State<SharedState>, Path(id): Path<String>) -> Res
 /// Satu event aliran job. Penerima yang tertinggal (`Lagged`) tidak lagi
 /// dibuang diam-diam: klien menerima `resync` dan harus mengambil ulang
 /// daftar job, karena event yang hilang tidak dapat direkonstruksi.
-fn job_event(r: Result<Job, tokio_stream::wrappers::errors::BroadcastStreamRecvError>) -> Option<(&'static str, serde_json::Value)> {
+fn job_event(r: Result<crate::jobs::JobEvent, tokio_stream::wrappers::errors::BroadcastStreamRecvError>) -> Option<(&'static str, serde_json::Value)> {
     use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
     match r {
-        Ok(job) => serde_json::to_value(job).ok().map(|v| ("job", v)),
+        Ok(crate::jobs::JobEvent::Updated(job)) => serde_json::to_value(job).ok().map(|v| ("job", v)),
+        Ok(crate::jobs::JobEvent::Deleted { id }) => Some(("job_deleted", json!({ "id": id }))),
         Err(BroadcastStreamRecvError::Lagged(skipped)) => Some(("resync", json!({ "skipped": skipped }))),
     }
 }
@@ -786,6 +926,7 @@ fn lang_or_effective(q: &HashMap<String, String>, effective_target: &str) -> Res
 
 async fn translate_media(State(st): State<SharedState>, Path(id): Path<String>) -> Result<(StatusCode, Json<Job>), ApiError> {
     let id = parse_id(&id)?;
+    ensure_not_trimming(&st, id).await?;
     let engine = st.translation.as_ref().ok_or_else(|| ApiError::Disabled("Provider terjemahan belum dikonfigurasi (GENVORA_TRANSLATION_PROVIDER).".into()))?;
     let rec = st.storage.get_record(id).await?.ok_or(ApiError::NotFound)?;
     let eff = st.effective_for(&rec).await;

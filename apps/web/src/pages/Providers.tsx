@@ -13,8 +13,10 @@ import {
   type ChainNode,
 } from '../lib/providers';
 import { activeWorkLabel, moduleChipStatus, modulePollMs, startLabel, MODULE_STATE_LABEL, type ModuleAction } from '../lib/modules';
+import { moduleResourceLabel } from '../lib/resources';
+import { useSystemResources } from '../hooks/useSystemResources';
 import { api, ApiError } from '../services/api';
-import type { JobStatus, ModuleStatus, ModulesResponse, ProviderAttempt, ProviderKind, ProvidersResponse, TranslationProviderInfo, TranslationStatus } from '../types';
+import type { JobStatus, ModuleStatus, ModulesResponse, ProviderAttempt, ProviderKind, ProvidersResponse, SystemResources, TranslationProviderInfo, TranslationStatus } from '../types';
 
 const JOB_ORDER: JobStatus[] = ['running', 'queued', 'succeeded', 'failed', 'cancelled'];
 
@@ -160,6 +162,8 @@ export interface ModulesPanelProps {
   startAllBusy?: boolean;
   confirmation?: ModuleConfirmation | null;
   logs?: ModuleLogsView | null;
+  /** Resource asli per modul (v0.14.0); kosong bila tidak terbaca. */
+  resources?: SystemResources | null;
   onStartAll: () => void;
   onAction: (id: ModuleStatus['id'], action: ModuleAction) => void;
   onConfirm: () => void;
@@ -172,7 +176,7 @@ export interface ModulesPanelProps {
  * status backend sesudah bukti proses + port + health identitas.
  */
 export function ModulesPanel(props: ModulesPanelProps) {
-  const { data, error, actionError, busyIds, startAllBusy, confirmation, logs, onStartAll, onAction, onConfirm, onCancelConfirm, onToggleLogs } = props;
+  const { data, error, actionError, busyIds, startAllBusy, confirmation, logs, resources, onStartAll, onAction, onConfirm, onCancelConfirm, onToggleLogs } = props;
   return (
     <section className="block" aria-label="Modul dan mesin">
       <div className="block-head">
@@ -239,6 +243,7 @@ export function ModulesPanel(props: ModulesPanelProps) {
                     {module.starting_for_secs !== null ? ` · menyalakan ${module.starting_for_secs} dtk` : ''}
                   </span>
                   {active && <span className="muted">{active}</span>}
+                  {moduleResourceLabel(resources ?? null, module.id) && <span className="muted">{moduleResourceLabel(resources ?? null, module.id)}</span>}
                   {module.reason && <span className={module.state === 'failed' || module.state === 'conflict' ? 'job-error' : 'muted'}>{module.reason}</span>}
                   {logs?.id === module.id && (
                     <div className="module-logs">
@@ -402,6 +407,7 @@ export function Providers() {
   const [startAllBusy, setStartAllBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<ModuleConfirmation | null>(null);
   const [moduleLogs, setModuleLogs] = useState<ModuleLogsView | null>(null);
+  const { resources } = useSystemResources();
 
   const load = useCallback(() => setReloadKey((k) => k + 1), []);
 
@@ -540,6 +546,7 @@ export function Providers() {
         startAllBusy,
         confirmation,
         logs: moduleLogs,
+        resources,
         onStartAll: () => void runStartAll(),
         onAction: (id, action) => void runModuleAction(id, action),
         onConfirm: () => {

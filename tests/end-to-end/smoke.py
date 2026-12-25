@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test E2E browser penuh (Playwright + Chromium) untuk v0.13.0 (mencakup v0.1-v0.12).
+"""Test E2E browser penuh (Playwright + Chromium) untuk v1.0.0 (mencakup v0.1-v0.15.0 rev2 + penutupan rilis AGPL-3.0-only).
 
 Fase A (tanpa kata sandi): saklar terjemahan (tanpa saklar/jalur dubbing sejak v0.12.0), upload tus (termasuk koneksi diputus di tengah),
 konversi MKV -> MP4, pemutaran URL langsung, halaman Antrean, impor dari tautan (yt-dlp palsu), transkripsi (subtitle di video, klik untuk lompat, unduh SRT).
@@ -8,8 +8,12 @@ Fase C (v0.4, provider terjemahan TIRUAN `mock`): terjemahkan dari UI, subtitle 
 Fase D (v0.12.0, ketiadaan TTS/dubbing): sesudah transkripsi + terjemahan mock, halaman tontonan tanpa panel/saklar/toggle dubbing, endpoint lama 404 dan tidak membuat job, UI tidak memanggil /dubbing atau /api/tts; lalu halaman Provider (rantai terjemahan saja, mock ditandai tiruan, riwayat percobaan tanpa saringan jenis) dan saringan riwayat Antrean.
 Fase E (v0.8): HLS tanpa CORS lewat relay, MP4 lintas-origin langsung lalu relay, HLS langsung ber-CORS
 tanpa relay; video harus benar-benar maju dan tidak boleh ada pelanggaran CSP.
-Fase F (v0.8): job gagal lalu retry, pembatalan job berjalan, hapus media, 404, semua halaman utama,
-viewport sempit. Fase B ditambah pencabutan sesi setelah kata sandi berubah.
+Fase F (v0.8 + v0.14.0): job gagal lalu retry, pembatalan job berjalan, hapus riwayat dan batalkan+hapus dari Antrean tanpa menghapus video Pustaka, hapus media, 404, semua halaman utama,
+dashboard monitoring resource asli + thumbnail frame asli + sidebar collapsed berlabel + status sistem/pekerjaan ringkas tanpa maskot + reduced-motion, viewport sempit. Fase B ditambah pencabutan sesi setelah kata sandi berubah.
+Fase I (v0.15.0): Unggah Potong bagian dengan pratinjau lokal, rentang manual,
+Putar potongan, mode potong+transkripsi+terjemahan mock, hanya potongan yang
+tersisa/diproses, badge Pustaka/Watch, panel Watch potong saja, hapus riwayat
+job potong tanpa menghapus media, dan viewport ponsel.
 Fase H (v0.13.0): supervisor satu perintah dengan fixture Whisper/Hy-MT3/Cloud;
 panel Provider membuktikan Matikan/Nyalakan/Restart lewat PID/port/health nyata,
 konfirmasi sesi assisted aktif, port bentrok tidak membunuh proses asing, dan auth.
@@ -601,11 +605,18 @@ cp '{mp4}' "$out"
         pg.click("button:has-text('Buat transkrip')")
         pg.goto(BASE + "/queue")
         pg.wait_for_selector(".chip[data-status='failed']", timeout=60000)
+        # Rev4: tanpa maskot; strip status Antrean berlabel teks nyata.
+        assert pg.locator(".nana-mascot").count() == 0, "maskot tidak boleh tampil di rev4"
+        assert "Status pekerjaan" in pg.locator(".queue-status").inner_text()
         err = pg.locator(".job-error").first.inner_text()
         assert err and "Segmen uji" not in err, f"error job harus terlihat tanpa teks segmen: {err!r}"
         eng = start_engine("f")
         pg.locator("li:has(.chip[data-status='failed']) button:has-text('Ulangi')").first.click()
         pg.wait_for_selector(".chip[data-status='succeeded']", timeout=60000)
+        assert "berhasil" in pg.locator(".queue-status").inner_text().lower() or "selesai" in pg.locator(".queue-status").inner_text().lower()
+        pg.goto(BASE + "/"); pg.wait_for_selector(".rail-system")
+        assert "Status sistem" in pg.locator(".rail-system").inner_text()
+        assert pg.locator(".nana-mascot").count() == 0
         pg.goto(BASE + f"/watch/{vid}"); pg.wait_for_selector(".tp-list li", timeout=30000)
         assert cues_loaded(pg) == 5
         print("OK 21 job gagal terlihat di Antrean, retry setelah mesin hidup berhasil")
@@ -620,10 +631,41 @@ cp '{mp4}' "$out"
         pg.click("button:has-text('Buat transkrip')")
         pg.goto(BASE + "/queue")
         pg.wait_for_selector(".chip[data-status='running']", timeout=30000)
+        # Transkripsi berjalan: strip status menyebut hitungan berjalan nyata.
+        pg.wait_for_function("document.querySelector('.queue-status')?.textContent.includes('1 berjalan')")
         pg.locator("li:has(.chip[data-status='running']) button:has-text('Batalkan')").first.click()
         pg.wait_for_selector(".chip[data-status='cancelled']", timeout=30000)
+        pg.wait_for_function("document.querySelector('.queue-status')?.textContent.includes('0 berjalan')")
         assert pg.request.get(BASE + f"/api/media/{vid2}").json().get("transcript") is None
         print("OK 22 job berjalan dibatalkan dari Antrean, tanpa transkrip setengah")
+        stop(eng)
+
+        # 22b. hapus antrean (digabung v0.14.0): hapus riwayat terminal, lalu batalkan+hapus job berjalan lambat.
+        pg.goto(BASE + "/queue")
+        cancelled_row = pg.locator("li:has(.chip[data-status='cancelled'])").first
+        cancelled_row.locator("button:text-is('Hapus riwayat')").click()
+        pg.wait_for_selector("text=Video di Pustaka tidak ikut dihapus")
+        cancelled_row.locator("button:text-is('Ya, hapus')").click()
+        expect(pg.locator(".chip[data-status='cancelled']")).to_have_count(0)
+        assert pg.request.get(BASE + f"/api/media/{vid2}").status == 200, "hapus riwayat tidak boleh menghapus video"
+        eng = start_engine("f", delay=3.0)
+        pg.goto(BASE + f"/watch/{vid2}")
+        pg.click("button:has-text('Buat transkrip')")
+        pg.goto(BASE + "/queue")
+        pg.wait_for_selector(".chip[data-status='running']", timeout=30000)
+        running_jobs = [j for j in pg.request.get(BASE + "/api/jobs").json()["items"] if j["status"] == "running"]
+        assert len(running_jobs) == 1, running_jobs
+        running_id = running_jobs[0]["id"]
+        running_row = pg.locator("li:has(.chip[data-status='running'])").first
+        running_row.locator("button:text-is('Batalkan & hapus')").click()
+        pg.wait_for_selector("text=Batalkan pekerjaan ini dan hapus dari Antrean")
+        running_row.locator("button:text-is('Ya, hapus')").click()
+        expect(pg.locator(".chip[data-status='running']")).to_have_count(0, timeout=30000)
+        assert pg.request.get(BASE + f"/api/jobs/{running_id}").status == 404, "baris job berjalan harus hilang"
+        assert pg.request.get(BASE + f"/api/media/{vid2}").status == 200, "batalkan+hapus tidak boleh menghapus video"
+        pg.reload(); pg.wait_for_selector(".rows-jobs")
+        assert pg.request.get(BASE + f"/api/jobs/{running_id}").status == 404
+        print("OK 22b hapus riwayat + batalkan&hapus Antrean, video Pustaka tetap, reload tidak menghidupkan")
         stop(eng)
 
         # 23. hapus media dua langkah, rute tak dikenal, semua halaman utama
@@ -640,8 +682,56 @@ cp '{mp4}' "$out"
             pg.goto(BASE + path); pg.wait_for_selector(".rail"); pg.wait_for_selector("main h1")
         print("OK 23 hapus media dua langkah, 404, semua halaman utama terbuka")
 
+        # 23b. v0.14.0 rev4: dashboard padat (KPI/grafik/Aktivitas Langsung/
+        # panel bawah), monitoring asli, thumbnail frame asli, sidebar
+        # collapsed berlabel, reduced-motion mematikan animasi.
+        pg.set_viewport_size({"width": 1440, "height": 1000})
+        pg.goto(BASE + "/"); pg.wait_for_selector(".resource-panel")
+        assert pg.locator(".orb-hero").count() == 0, "hero raksasa rev2 harus hilang di rev3"
+        assert pg.locator(".kpi-card").count() == 4, "empat KPI sejajar"
+        for teks in ("Total Video", "Pekerjaan Selesai", "Transkrip & Terjemahan", "Rata-rata Selesai",
+                     "Aktivitas Pemrosesan", "Aktivitas Langsung", "Alur Teratas", "Mesin AI", "Monitoring", "Penyimpanan"):
+            assert teks in pg.locator("main").inner_text(), f"panel dashboard padat {teks} harus tampil"
+        assert pg.locator(".activity-chart polyline").count() == 4, "grafik transkripsi/terjemahan/impor/gagal"
+        assert pg.locator(".stat-ring").count() == 3, "ring modul/CPU/disk"
+        panel_text = pg.locator(".resource-panel").inner_text()
+        assert "Monitoring" in panel_text and "CPU" in panel_text and "GPU" in panel_text
+        for palsu in ("health %", "token", "akurasi", "Rendering", "Universal", "Upgrade"):
+            assert palsu.lower() not in pg.locator("main").inner_text().lower(), f"data/fitur palsu {palsu} tidak boleh tampil"
+        res = pg.request.get(BASE + "/api/system/resources")
+        assert res.status == 200
+        body = res.json()
+        assert set(body) >= {"cpu", "memory", "gpu", "disk", "network", "modules"}
+        assert "/home/" not in res.text(), "monitoring tidak boleh membocorkan path pribadi"
+        stats_res = pg.request.get(BASE + "/api/dashboard/stats?days=30")
+        assert stats_res.status == 200
+        stats_body = stats_res.json()
+        assert set(stats_body) >= {"totals", "by_kind", "daily"}
+        assert stats_body["totals"]["succeeded"] >= 1, "statistik harus menghitung job fixture nyata"
+        assert "/home/" not in stats_res.text(), "statistik tidak boleh membocorkan path pribadi"
+        pg.goto(BASE + "/library"); pg.wait_for_selector(".rows-lib li img")
+        pg.wait_for_function("() => { const img = document.querySelector('.rows-lib li img'); return img && img.complete && img.naturalWidth > 0; }")
+        pg.click("button[aria-label='Perkecil menu']")
+        assert pg.locator(".shell").get_attribute("data-collapsed") == "true"
+        for label in ("Beranda", "Streaming online", "Unggah video", "Pustaka", "Subtitle", "Antrean", "Provider", "Pengaturan"):
+            expect(pg.locator(f".rail a[aria-label='{label}']")).to_be_visible()
+        pg.click("button[aria-label='Perluas menu']")
+        assert pg.locator(".shell").get_attribute("data-collapsed") == "false"
+        pg.goto(BASE + "/"); pg.wait_for_selector(".rail-system")
+        pg.emulate_media(reduced_motion="reduce")
+        anim = pg.evaluate("getComputedStyle(document.querySelector('.orb-svg')).animationName")
+        assert anim == "none", f"reduced-motion harus mematikan animasi orb, dapat {anim}"
+        assert pg.locator(".nana-mascot").count() == 0, "maskot tidak boleh tampil di rev4"
+        assert "nana" not in pg.locator("body").inner_text().lower(), "teks maskot tidak boleh tampil di rev4"
+        assert "Status sistem" in pg.locator(".rail-system").inner_text()
+        pg.emulate_media(reduced_motion="no-preference")
+        print("OK 23b dashboard padat rev4 tanpa maskot, monitoring/statistik asli, thumbnail frame asli, sidebar collapsed berlabel, status sistem, reduced-motion")
+
         # 24. viewport sempit: navigasi dan pemutar tetap bisa dipakai tanpa overflow mendatar
         pg.set_viewport_size({"width": 390, "height": 844})
+        pg.goto(BASE + "/"); pg.wait_for_selector(".kpi-card")
+        overflow_dash = pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow_dash <= 1, f"dashboard ponsel overflow mendatar {overflow_dash}px"
         pg.goto(BASE + "/library"); pg.wait_for_selector(".rows-lib li")
         pg.locator(".rows-lib li a").first.click(); video_plays(pg)
         overflow = pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
@@ -652,6 +742,84 @@ cp '{mp4}' "$out"
         check_clean(rec)
         b.close()
     stop(srv)
+
+    # ===== FASE I: potong video offline v0.15.0 =====
+    eng = start_engine("i")
+    srv = start_server("i", GENVORA_TRANSLATION_PROVIDER="mock")
+    with sync_playwright() as p:
+        b = launch(p); pg = b.new_page()
+        rec = watch(pg, "I")
+        pg.request.put(BASE + "/api/settings", data={"translation_enabled": True, "subtitle_mode": "both", "target_language": "id", "source_language": "auto"})
+        pg.goto(BASE + "/upload")
+        pg.click("button:has-text('Potong bagian')")
+        pg.set_input_files("input[type=file]", str(panjang))
+        pg.wait_for_selector(".trim-preview")
+        pg.wait_for_function("() => document.querySelector('.trim-preview')?.readyState >= 1")
+        assert "Potongan 0:14 dari video 0:14" in pg.locator(".trim-summary").inner_text()
+        pg.fill("#upload-trim-start-text", "0:03"); pg.locator("#upload-trim-start-text").blur()
+        pg.fill("#upload-trim-end-text", "0:09"); pg.locator("#upload-trim-end-text").blur()
+        assert "Potongan 0:06 dari video 0:14" in pg.locator(".trim-summary").inner_text()
+        assert pg.locator("input[name='upload-trim-mode'][value='trim_transcribe_translate']").is_checked()
+        assert "Simpan potongan saja" in pg.locator("main").inner_text()
+        pg.click("button:has-text('Putar potongan')")
+        pg.wait_for_function("() => document.querySelector('.trim-preview').currentTime >= 3")
+        pg.wait_for_function("() => document.querySelector('.trim-preview').paused && document.querySelector('.trim-preview').currentTime >= 8.8", timeout=15000)
+        pg.click("button:has-text('Unggah dan proses potongan')")
+        pg.wait_for_selector("text=Unggahan selesai, potongan masuk Antrean", timeout=30000)
+        pg.click("text=Lihat Antrean"); pg.wait_for_selector("text=Potong video")
+        assert "0:03–0:09" in pg.locator("main").inner_text()
+        clip = None
+        for _ in range(240):
+            items = pg.request.get(BASE + "/api/media").json()["items"]
+            jobs = pg.request.get(BASE + "/api/jobs?limit=500").json()["items"]
+            clips = [m for m in items if m.get("clip")]
+            if len(items) == 1 and clips and clips[0].get("transcript") and clips[0].get("translations"):
+                if any(j["kind"] == "trim_video" and j["status"] == "succeeded" for j in jobs):
+                    clip = clips[0]; break
+            pg.wait_for_timeout(250)
+        assert clip, "potongan + transkripsi + terjemahan tidak selesai / sumber tidak hilang"
+        assert clip["clip"]["start_ms"] == 3000 and clip["clip"]["end_ms"] == 9000
+        assert abs(clip["info"]["duration_secs"] - 6) < 0.8, clip["info"]
+        jobs = pg.request.get(BASE + "/api/jobs?limit=500").json()["items"]
+        assert [j for j in jobs if j["kind"] in ("transcribe", "translate") and j["media_id"] != clip["id"]] == [], jobs
+        pg.goto(BASE + "/library"); pg.wait_for_selector("text=Potongan 0:03–0:09")
+        pg.locator(".rows-lib li a").first.click(); video_plays(pg)
+        assert "Potongan 0:03–0:09" in pg.locator("main").inner_text()
+        pg.wait_for_selector(".tp-list li", timeout=30000)
+        starts = pg.evaluate("Array.from(document.querySelector('video').textTracks[0].cues).map(c => c.startTime)") if cues_loaded(pg) else []
+        assert starts and starts[0] == 0, starts
+        print("OK 35 unggah potong 0:03-0:09: hanya potongan tersisa, ditranskripsi, diterjemahkan, badge tampil")
+
+        # Panel Watch: potong saja dari potongan yang ada; sumber lama hilang sesudah sukses.
+        pg.fill("#watch-trim-start-text", "0:01"); pg.locator("#watch-trim-start-text").blur()
+        pg.fill("#watch-trim-end-text", "0:04"); pg.locator("#watch-trim-end-text").blur()
+        pg.check("input[name='watch-trim-mode'][value='trim_only']")
+        pg.click("button:has-text('Potong video ini')")
+        pg.wait_for_selector("text=Pekerjaan Potong video masuk Antrean")
+        for _ in range(240):
+            items = pg.request.get(BASE + "/api/media").json()["items"]
+            if len(items) == 1 and items[0]["id"] != clip["id"] and items[0].get("clip", {}).get("start_ms") == 1000:
+                clip = items[0]; break
+            pg.wait_for_timeout(250)
+        assert clip["clip"]["end_ms"] == 4000, clip
+        # Hapus riwayat job potong terminal tidak menghapus media.
+        pg.goto(BASE + "/queue"); pg.select_option("#queue-kind", "trim_video")
+        pg.wait_for_selector("button:has-text('Hapus riwayat')")
+        pg.locator("button:has-text('Hapus riwayat')").first.click()
+        pg.click("button:has-text('Ya, hapus')"); pg.wait_for_timeout(700)
+        assert len(pg.request.get(BASE + "/api/media").json()["items"]) == 1
+        print("OK 36 panel Watch potong saja + hapus riwayat job potong, media tetap")
+
+        pg.set_viewport_size({"width": 390, "height": 844})
+        pg.goto(BASE + "/upload"); pg.click("button:has-text('Potong bagian')")
+        pg.set_input_files("input[type=file]", str(panjang)); pg.wait_for_selector(".trim-preview")
+        overflow = pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow <= 1, f"Unggah potong ponsel overflow mendatar {overflow}px"
+        expect(pg.locator("button:has-text('Unggah dan proses potongan')")).to_be_visible()
+        print("OK 37 Unggah potong viewport 390px tanpa overflow")
+        check_clean(rec)
+        b.close()
+    stop(srv); stop(eng)
 
     # ===== FASE B: autentikasi =====
     eng = start_engine("b")
@@ -664,7 +832,7 @@ cp '{mp4}' "$out"
         pg.fill("#pw", "salah-salah"); pg.click("button:has-text('Masuk')")
         pg.wait_for_selector(".alert"); assert "salah" in pg.locator(".alert").inner_text().lower()
         pg.fill("#pw", "kata-sandi-kuat"); pg.click("button:has-text('Masuk')")
-        pg.wait_for_selector(".rail"); pg.wait_for_selector(".lanes")
+        pg.wait_for_selector(".rail"); pg.wait_for_selector(".resource-panel")
         pg.reload(); pg.wait_for_selector(".rail")                       # sesi bertahan setelah reload
         status = pg.evaluate("fetch('/api/media').then(r=>r.status)"); assert status == 200
         # transkripsi + subtitle di bawah autentikasi (cookie harus ikut terkirim untuk /transcript.vtt dan SSE)

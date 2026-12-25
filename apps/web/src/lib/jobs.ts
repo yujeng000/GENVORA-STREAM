@@ -28,11 +28,42 @@ export function upsertJob(jobs: Job[], job: Job): Job[] {
  * selama permintaan berjalan (`liveIds`) mempertahankan versi langsungnya,
  * termasuk yang belum ada di snapshot; sisanya mengikuti server.
  */
-export function mergeJobList(fetched: Job[], current: Job[], liveIds: ReadonlySet<string>): Job[] {
-  const live = new Map(current.filter((j) => liveIds.has(j.id)).map((j) => [j.id, j]));
-  const merged = fetched.map((j) => live.get(j.id) ?? j);
+export function mergeJobList(
+  fetched: Job[],
+  current: Job[],
+  liveIds: ReadonlySet<string>,
+  deletedIds: ReadonlySet<string> = new Set(),
+): Job[] {
+  const live = new Map(current.filter((j) => liveIds.has(j.id) && !deletedIds.has(j.id)).map((j) => [j.id, j]));
+  const merged = fetched.filter((j) => !deletedIds.has(j.id)).map((j) => live.get(j.id) ?? j);
   for (const j of live.values()) if (!fetched.some((f) => f.id === j.id)) merged.push(j);
   return merged.sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1));
+}
+
+/** Hapus satu job dari daftar langsung; input tidak diubah. */
+export function removeJob(jobs: Job[], id: string): Job[] {
+  return jobs.filter((j) => j.id !== id);
+}
+
+export const isTerminalJob = (job: Job): boolean => job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled';
+
+/** Label hapus Antrean per status (digabung v0.14.0); video Pustaka tidak ikut dihapus. */
+export function deleteJobLabel(job: Job): string {
+  return isTerminalJob(job) ? 'Hapus riwayat' : 'Batalkan & hapus';
+}
+
+export function deleteJobConfirmation(job: Job): string {
+  if (job.kind === 'trim_video' && !isTerminalJob(job)) {
+    return 'Batalkan pemotongan ini dan hapus dari Antrean? Video asli tetap tersimpan.';
+  }
+  return isTerminalJob(job)
+    ? 'Hapus pekerjaan ini dari Antrean? Video di Pustaka tidak ikut dihapus.'
+    : 'Batalkan pekerjaan ini dan hapus dari Antrean? Video di Pustaka tidak ikut dihapus.';
+}
+
+/** Halaman riwayat sesudah satu item dihapus; mundur bila item terakhir halaman hilang. */
+export function pageAfterDelete(page: number, itemsOnPage: number): number {
+  return page > 0 && itemsOnPage <= 1 ? page - 1 : page;
 }
 
 /** Job terbaru untuk satu media (opsional: hanya jenis tertentu). */
@@ -50,6 +81,7 @@ export const KIND_LABEL: Record<JobKind, string> = {
   import_url: 'Impor dari tautan',
   translate: 'Terjemahan',
   import_cloud: 'Impor dari cloud',
+  trim_video: 'Potong video',
 };
 
 /** Nama host dari URL (untuk ditampilkan); kosong bila tidak valid. */
@@ -67,7 +99,7 @@ export const importUrlOf = (job: Job): string => (typeof job.params?.url === 'st
 
 export function progressLabel(job: Job): string {
   const verb =
-    job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'import_url' || job.kind === 'import_cloud' ? 'Mengunduh' : job.kind === 'translate' ? 'Menerjemahkan' : 'Mengonversi';
+    job.kind === 'transcribe' ? 'Mentranskripsi' : job.kind === 'import_url' || job.kind === 'import_cloud' ? 'Mengunduh' : job.kind === 'translate' ? 'Menerjemahkan' : job.kind === 'trim_video' ? 'Memotong' : 'Mengonversi';
   switch (job.status) {
     case 'queued':
       return 'Menunggu antrean';

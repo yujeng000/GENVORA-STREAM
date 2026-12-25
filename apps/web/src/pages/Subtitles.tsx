@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { MediaThumb } from '../components/MediaThumb';
 import { useJobs } from '../hooks/useJobs';
 import { formatDuration } from '../lib/format';
 import { progressLabel } from '../lib/jobs';
@@ -48,6 +49,7 @@ export function Subtitles() {
           const busy = job?.status === 'queued' || job?.status === 'running';
           return (
             <li key={m.id}>
+              <MediaThumb rec={m} />
               <div className="row-main">
                 <Link to={`/watch/${m.id}`} className="truncate">
                   {m.display_name}

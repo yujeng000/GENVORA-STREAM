@@ -1,11 +1,11 @@
 # Komponen Pihak Ketiga dan Lisensi
 
-Inventaris hasil audit v0.7 atas manifest repo ini. **Ini bukan SBOM lengkap, bukan nasihat
+Inventaris hasil audit v0.7 atas manifest repo ini, ditinjau ulang pada penutupan v1.0.0 (2026-12-25) untuk lisensi proyek dan kompatibilitasnya. **Ini bukan SBOM lengkap, bukan nasihat
 hukum, dan bukan klaim bahwa gabungan ini aman untuk komersial atau redistribusi.** Sebelum
 merilis atau mendistribusikan biner/arsip apa pun, periksa teks lisensi persis dari versi dan
 artefak yang benar-benar disertakan, termasuk dependensi transitif dan model.
 
-Kode proyek GenVora-Stream sendiri: **MIT** (lihat `LICENSE`). Model AI, biner FFmpeg/yt-dlp/
+Kode proyek GenVora-Stream sendiri: **AGPL-3.0-only sejak v1.0.0** (lihat `LICENSE`); salinan versi sebelum v1.0.0 yang sudah diperoleh di bawah MIT tetap MIT. Dependensi permisif di bawah (MIT/Apache-2.0/OFL/domain publik) kompatibel untuk digabungkan ke karya AGPL-3.0; kewajiban lisensi masing-masing komponen tetap berlaku. Komponen copyleft eksternal yang tidak dibundel (build FFmpeg GPL, LibreTranslate AGPL-3.0) tetap urusan operator yang memasang dan mendistribusikannya. Model AI, biner FFmpeg/yt-dlp/
 whisper.cpp/llama.cpp/Ollama **tidak dibundel** di repo ini; operator
 menyiapkannya sendiri dan lisensi pilihannya berlaku.
 

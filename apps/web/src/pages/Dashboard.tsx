@@ -1,404 +1,473 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Icon, type IconName } from '../components/Icon';
-import { JOB_ICON, Orb } from '../components/Orb';
-import { TrackLanes } from '../components/TrackLanes';
-import { UploadDropzone } from '../components/UploadDropzone';
-import { useJobs } from '../hooks/useJobs';
-import { activeJob, jobPercent, jobSubject, mediaStatusLabel, mediaSummary, orbState, recentActivity } from '../lib/dashboard';
-import { formatBytes, formatDate, formatDuration, resolutionLabel } from '../lib/format';
-import { KIND_LABEL, progressLabel } from '../lib/jobs';
 import { api } from '../services/api';
-import type { Health, Job, MediaRecord } from '../types';
-import { isActiveJob } from '../types';
+import type { DashboardStats, Job, MediaRecord, ModuleStatus, SystemResources } from '../types';
+import { useJobs } from '../hooks/useJobs';
+import { Icon, type IconName } from '../components/Icon';
+import { JOB_ICON } from '../components/Orb';
+import { formatBytes, formatDuration } from '../lib/format';
+import { KIND_LABEL, progressLabel, STATUS_LABEL } from '../lib/jobs';
+import {
+  chartPoints,
+  dailySeries,
+  dashboardKpis,
+  formatAvgCompletion,
+  jobPercent,
+  jobSubject,
+  liveActivity,
+  orbState,
+  relativeTime,
+} from '../lib/dashboard';
 
 /**
- * Beranda v0.9 mengikuti komposisi referensi — hero orb, Status Sistem,
- * import dashed, Fitur Utama, Aktivitas Terbaru, Proses Aktif — tetapi
- * setiap angka dan status berasal dari health, daftar media, atau job/SSE.
- * Yang tidak dimiliki backend tidak ditampilkan: CPU/RAM/persen penyimpanan
- * dan sparkline sistem, thumbnail, notifikasi, avatar, tema alternatif,
- * Pro/Upgrade, tombol merek situs, AVI, jeda job, dan ETA.
+ * Beranda padat v0.14.0 rev3 (seperti referensi command center Akbar):
+ * bar sambutan/aksi, empat KPI, grafik aktivitas pemrosesan 30 hari +
+ * Aktivitas Langsung, lalu panel kecil Alur Teratas / Mesin AI /
+ * Monitoring / Penyimpanan. Semua angka dari data nyata (daftar media,
+ * agregat /api/dashboard/stats, modul, resource); yang belum termuat atau
+ * tidak tersedia ditampilkan jujur, tidak pernah angka contoh.
  */
 
-const HERO_LINKS: { label: string; icon: IconName; to: string; aria: string }[] = [
-  { label: 'Transcribe', icon: 'transcribe', to: '/subtitles', aria: 'Transcribe — subtitle dan transkrip' },
-  { label: 'Translate', icon: 'translate', to: '/library', aria: 'Translate — terjemahan per video di Pustaka' },
-  { label: 'Stream', icon: 'stream', to: '/stream', aria: 'Stream — streaming online' },
-];
+const num = (v: number | null) => (v == null ? '—' : v.toLocaleString('id-ID'));
+const pct = (v: number | null | undefined) =>
+  v == null || !Number.isFinite(v) ? 'tidak tersedia' : `${Math.round(v)}%`;
 
-const FEATURES: { title: string; text: string; icon: IconName; to: string }[] = [
-  { title: 'Transkripsi & Subtitle', text: 'Ubah ucapan menjadi teks', icon: 'transcribe', to: '/subtitles' },
-  { title: 'Terjemahan per video', text: 'Di halaman video di Pustaka', icon: 'translate', to: '/library' },
-  { title: 'Pustaka video', text: 'Semua video tersimpan', icon: 'library', to: '/library' },
-  { title: 'Streaming online', text: 'Tautan langsung atau HLS', icon: 'stream', to: '/stream' },
-];
-
-function StatusTile({ icon, label, value, sub, ok }: { icon: IconName; label: string; value: string; sub: string; ok: boolean }) {
+function Spark({ values, label }: { values: number[]; label: string }) {
+  const max = Math.max(1, ...values);
   return (
-    <div className="status-tile" data-ok={ok}>
-      <span className="status-tile-icon">
-        <Icon name={icon} />
-      </span>
-      <span className="status-tile-text">
-        <small>{label}</small>
-        <strong className="truncate">{value}</strong>
-        <span className="muted">{sub}</span>
-      </span>
-    </div>
+    <svg className="kpi-spark" viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label={label}>
+      <polyline points={chartPoints(values, 100, 32, max)} fill="none" strokeWidth="2" />
+    </svg>
   );
 }
 
-function SystemStatus({ health, offline, media, active, live }: { health: Health | null; offline: boolean; media: MediaRecord[] | null; active: number; live: boolean }) {
-  const summary = media ? mediaSummary(media) : null;
-  const transcription = health?.features.transcription;
+function Kpi(props: { icon: IconName; label: string; value: string; sub: string; spark: number[]; sparkLabel: string }) {
   return (
-    <section className="glass-panel system-status" aria-label="Status sistem">
-      <div className="panel-head">
-        <h2>Status Sistem</h2>
-        <span className="online-pill" data-ok={health !== null}>
-          <i aria-hidden="true" />
-          {health ? 'Online' : offline ? 'Tidak terhubung' : 'Memeriksa…'}
+    <section className="panel kpi-card" aria-label={props.label}>
+      <div className="kpi-head">
+        <span className="kpi-icon">
+          <Icon name={props.icon} />
         </span>
+        <span className="kpi-label">{props.label}</span>
       </div>
-      {offline ? (
-        <p className="alert" role="alert">
-          Backend tidak terhubung. Jalankan <code>cargo run -p genvora-core</code> di folder proyek.
-        </p>
-      ) : health ? (
-        <>
-          <div className="status-tiles">
-            <StatusTile icon="server" label="Backend" value={`v${health.version}`} sub="Aktif" ok />
-            <StatusTile
-              icon="film"
-              label="FFmpeg"
-              value={health.ffmpeg && health.ffprobe ? 'Tersedia' : 'Belum lengkap'}
-              sub={health.ffmpeg && health.ffprobe ? 'FFprobe tersedia, konversi aktif' : !health.ffprobe ? 'FFprobe tidak ditemukan: upload akan ditolak' : 'FFmpeg tidak ditemukan: konversi format tidak tersedia'}
-              ok={health.ffmpeg && health.ffprobe}
-            />
-            <StatusTile
-              icon="transcribe"
-              label="Transkripsi"
-              value={transcription?.available ? (transcription.engine ?? 'Aktif') : 'Belum aktif'}
-              sub={transcription?.available ? `Model ${transcription.model ?? '—'}` : (transcription?.reason ?? 'Mesin tidak tersedia')}
-              ok={!!transcription?.available}
-            />
-            <StatusTile icon="queue" label="Antrean" value={String(active)} sub={live ? 'Pekerjaan aktif, langsung' : 'Pekerjaan aktif, menyambung ulang…'} ok={live} />
-          </div>
-          {/* Fakta health yang tidak menjadi tile tetap terlihat, bukan tooltip. */}
-          <ul className="status status-details">
-            <li data-ok={health.features.relay}>{health.features.relay ? 'Relay server aktif' : 'Relay server tidak diaktifkan'}</li>
-            {health.features.ytdlp ? (
-              <li data-ok={health.features.ytdlp_installed}>
-                {health.features.ytdlp_installed ? 'Impor dari tautan aktif (yt-dlp)' : 'Impor dari tautan aktif, tetapi yt-dlp belum terpasang'}
-              </li>
-            ) : (
-              <li data-ok="false">Impor dari situs tidak diaktifkan; tautan langsung dan HLS tetap bisa diputar</li>
-            )}
-            <li data-ok={health.features.auth_required}>{health.features.auth_required ? 'Dilindungi kata sandi' : 'Tanpa kata sandi (hanya aman di komputer ini)'}</li>
-            <li data-ok="true">Batas upload {formatBytes(health.max_upload_bytes)}</li>
-            {summary && (
-              <li data-ok="true">
-                {summary.count} video · ukuran file asli {formatBytes(summary.originalBytes)}
-              </li>
-            )}
-            <li data-ok={live}>{live ? 'Koneksi langsung terhubung' : 'Koneksi langsung terputus, menyambung ulang…'}</li>
-          </ul>
-        </>
+      <div className="kpi-value">{props.value}</div>
+      <div className="kpi-foot">
+        <span className="kpi-sub">{props.sub}</span>
+        <Spark values={props.spark} label={props.sparkLabel} />
+      </div>
+    </section>
+  );
+}
+
+function Ring({ percent, label }: { percent: number | null; label: string }) {
+  const r = 26;
+  const c = 2 * Math.PI * r;
+  const filled = percent == null ? 0 : (Math.min(100, Math.max(0, percent)) / 100) * c;
+  return (
+    <svg className="stat-ring" viewBox="0 0 64 64" role="img" aria-label={label}>
+      <circle className="ring-track" cx="32" cy="32" r={r} fill="none" strokeWidth="6" />
+      <circle
+        className="ring-value"
+        cx="32"
+        cy="32"
+        r={r}
+        fill="none"
+        strokeWidth="6"
+        strokeDasharray={`${filled.toFixed(1)} ${c.toFixed(1)}`}
+        transform="rotate(-90 32 32)"
+      />
+      <text x="32" y="36" textAnchor="middle">
+        {percent == null ? '—' : `${Math.round(percent)}%`}
+      </text>
+    </svg>
+  );
+}
+
+function ActivityChart({ stats, now }: { stats: DashboardStats | null; now: Date }) {
+  const series = useMemo(() => dailySeries(stats, now, 30), [stats, now]);
+  const max = Math.max(1, ...series.map((d) => d.total));
+  const total30 = series.reduce((sum, d) => sum + d.total, 0);
+  const lines: { key: 'transcribe' | 'translate' | 'imports' | 'failed'; label: string; className: string }[] = [
+    { key: 'transcribe', label: 'Transkripsi', className: 'line-transcribe' },
+    { key: 'translate', label: 'Terjemahan', className: 'line-translate' },
+    { key: 'imports', label: 'Impor', className: 'line-import' },
+    { key: 'failed', label: 'Gagal', className: 'line-failed' },
+  ];
+  return (
+    <section className="panel chart-panel" aria-label="Aktivitas pemrosesan 30 hari">
+      <div className="panel-head">
+        <h2>
+          <Icon name="bolt" /> Aktivitas Pemrosesan
+        </h2>
+        <span className="panel-note">{stats ? `${total30.toLocaleString('id-ID')} pekerjaan · 30 hari` : 'memuat…'}</span>
+      </div>
+      <svg
+        className="activity-chart"
+        viewBox="0 0 600 190"
+        preserveAspectRatio="none"
+        role="img"
+        aria-label={`Grafik pekerjaan per hari selama 30 hari, total ${total30}`}
+      >
+        {[0.25, 0.5, 0.75].map((f) => (
+          <line key={f} className="chart-grid" x1="0" x2="600" y1={190 * f} y2={190 * f} />
+        ))}
+        {lines.map((line) => (
+          <polyline
+            key={line.key}
+            className={line.className}
+            points={chartPoints(series.map((d) => d[line.key]), 600, 190, max)}
+            fill="none"
+            strokeWidth="2.5"
+          />
+        ))}
+      </svg>
+      <div className="chart-axis" aria-hidden="true">
+        <span>{series[0]?.label}</span>
+        <span>{series[14]?.label}</span>
+        <span>{series[29]?.label}</span>
+      </div>
+      <ul className="chart-legend">
+        {lines.map((line) => (
+          <li key={line.key}>
+            <span className={`legend-dot ${line.className}`} /> {line.label}{' '}
+            <strong>{series.reduce((sum, d) => sum + d[line.key], 0).toLocaleString('id-ID')}</strong>
+          </li>
+        ))}
+      </ul>
+      {stats && total30 === 0 && <p className="panel-empty">Belum ada pekerjaan dalam 30 hari terakhir.</p>}
+    </section>
+  );
+}
+
+function LiveActivity({ jobs, media, nowSecs }: { jobs: Job[]; media: MediaRecord[]; nowSecs: number }) {
+  const items = liveActivity(jobs, 6);
+  const names = new Map(media.map((m) => [m.id, m.display_name]));
+  return (
+    <section className="panel live-panel" aria-label="Aktivitas langsung">
+      <div className="panel-head">
+        <h2>
+          <Icon name="history" /> Aktivitas Langsung
+        </h2>
+        <Link className="panel-link" to="/queue">
+          Lihat antrean
+        </Link>
+      </div>
+      {items.length === 0 ? (
+        <p className="panel-empty">Belum ada pekerjaan. Unggah atau impor video untuk mulai.</p>
       ) : (
-        <p className="muted">Memeriksa…</p>
+        <ul className="live-list">
+          {items.map((job) => (
+            <li key={job.id} className={`live-item status-${job.status}`}>
+              <span className="live-icon">
+                <Icon name={JOB_ICON[job.kind]} />
+              </span>
+              <span className="live-body">
+                <span className="live-title">
+                  {KIND_LABEL[job.kind]}
+                  {job.media_id && names.get(job.media_id)
+                    ? ` · ${names.get(job.media_id)}`
+                    : jobSubject(job, media)
+                      ? ` · ${jobSubject(job, media)}`
+                      : ''}
+                </span>
+                <span className="live-meta">
+                  {job.status === 'running' ? progressLabel(job) : STATUS_LABEL[job.status]} ·{' '}
+                  {relativeTime(job.updated_at, nowSecs)}
+                </span>
+                {job.status === 'running' && (
+                  <span
+                    className="live-progress"
+                    role="progressbar"
+                    aria-valuenow={jobPercent(job)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={`Progres ${KIND_LABEL[job.kind]}`}
+                  >
+                    <span style={{ width: `${jobPercent(job)}%` }} />
+                  </span>
+                )}
+              </span>
+              {job.media_id && names.has(job.media_id) ? (
+                <Link className="live-open" to={`/watch/${job.media_id}`} aria-label={`Buka video ${names.get(job.media_id)}`}>
+                  <Icon name="arrow" />
+                </Link>
+              ) : null}
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );
 }
 
-/** Gelombang dekoratif deterministik; bukan analisis audio video. */
-const WAVE_BARS = [22, 38, 55, 34, 68, 88, 60, 42, 74, 96, 70, 48, 82, 58, 36, 64, 90, 72, 44, 62, 80, 52, 34, 56, 76, 46, 30, 48, 66, 40, 26, 38];
+const FLOW_ORDER = ['trim_video', 'transcribe', 'translate', 'import_url', 'import_cloud', 'prepare_playback'] as const;
 
-function ActiveProcess({ job, media, active, live }: { job: Job | null; media: MediaRecord[] | null; active: number; live: boolean }) {
-  const { cancel } = useJobs();
-  const [error, setError] = useState<string | null>(null);
-  const ringR = 66;
-  const ringC = 2 * Math.PI * ringR;
-  const percent = job?.status === 'running' ? jobPercent(job) : null;
-
+function TopFlows({ stats, now }: { stats: DashboardStats | null; now: Date }) {
+  const series = useMemo(() => dailySeries(stats, now, 30), [stats, now]);
+  const sparkFor = (kind: (typeof FLOW_ORDER)[number]) =>
+    series.map((d) =>
+      kind === 'transcribe'
+        ? d.transcribe
+        : kind === 'translate'
+          ? d.translate
+          : kind === 'prepare_playback'
+            ? d.prepare
+            : kind === 'trim_video'
+              ? d.trim
+              : d.imports,
+    );
   return (
-    <section className="glass-panel active-process" aria-label="Proses aktif">
+    <section className="panel mini-panel" aria-label="Alur teratas">
       <div className="panel-head">
         <h2>
-          <Icon name="bolt" className="panel-title-icon" />
-          Proses Aktif
+          <Icon name="queue" /> Alur Teratas
         </h2>
-        {active > 1 && <span className="muted">{active - 1} pekerjaan aktif lain</span>}
+        <span className="panel-note">sukses/total</span>
       </div>
-      {!job ? (
-        <div className="active-empty">
-          <Orb variant="small" phase="idle" live={live} />
-          <div>
-            <p>
-              <strong>{live ? 'Tidak ada proses aktif' : 'Koneksi langsung terputus'}</strong>
-            </p>
-            <p className="muted">{live ? 'Pekerjaan baru akan muncul di sini secara langsung.' : 'Menyambung ulang… data job terakhir tetap ada di Antrean.'}</p>
-            <Link className="btn" to="/queue">
-              Lihat Antrean
-              <Icon name="arrow" />
-            </Link>
-          </div>
-        </div>
-      ) : (
-        <div className="active-body">
-          <div
-            className="progress-ring"
-            data-status={job.status}
-            {...(percent !== null
-              ? { role: 'progressbar', 'aria-label': `${KIND_LABEL[job.kind]} ${jobSubject(job, media)}`, 'aria-valuenow': percent, 'aria-valuemin': 0, 'aria-valuemax': 100 }
-              : {})}
-          >
-            <svg viewBox="0 0 160 160" aria-hidden="true" focusable="false">
-              <circle cx="80" cy="80" r={ringR} className="progress-ring-track" />
-              {percent !== null && (
-                <circle
-                  cx="80"
-                  cy="80"
-                  r={ringR}
-                  className="progress-ring-value"
-                  strokeDasharray={ringC}
-                  strokeDashoffset={ringC * (1 - percent / 100)}
-                  transform="rotate(-90 80 80)"
-                />
-              )}
-            </svg>
-            <span className="progress-ring-center">{percent !== null ? <strong>{percent}%</strong> : <Icon name={JOB_ICON[job.kind]} />}</span>
-          </div>
-          <div className="active-text">
-            <p className="active-kind">{KIND_LABEL[job.kind]}</p>
-            <p className="truncate" title={jobSubject(job, media)}>
-              {jobSubject(job, media)}
-            </p>
-            <p className="muted">{live ? progressLabel(job) : 'Menyambung ulang…'}</p>
-            <div className="active-wave" data-running={job.status === 'running' && live} aria-hidden="true">
-              {WAVE_BARS.map((h, i) => (
-                <i key={i} style={{ height: `${h}%` }} />
-              ))}
-            </div>
-            {error && (
-              <p className="alert" role="alert">
-                {error}
-              </p>
-            )}
-            <div className="actions">
-              <Link className="btn" to="/queue">
-                Lihat Detail
-                <Icon name="arrow" />
-              </Link>
-              {job.media_id && media?.some((m) => m.id === job.media_id) && (
-                <Link className="btn" to={`/watch/${job.media_id}`}>
-                  Buka video
-                </Link>
-              )}
-              {/* Job hanya dapat dibatalkan; tidak ada jeda job di backend. */}
-              <button className="btn" onClick={() => cancel(job.id).then(() => setError(null)).catch((e: Error) => setError(e.message))}>
-                Batalkan
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ul className="flow-list">
+        {FLOW_ORDER.map((kind) => {
+          const row = stats?.by_kind.find((k) => k.kind === kind);
+          return (
+            <li key={kind}>
+              <span className="flow-name">
+                <Icon name={JOB_ICON[kind]} /> {KIND_LABEL[kind]}
+              </span>
+              <Spark values={sparkFor(kind)} label={`Sparkline ${KIND_LABEL[kind]} 30 hari`} />
+              <strong>{row ? `${row.succeeded.toLocaleString('id-ID')}/${row.total.toLocaleString('id-ID')}` : '—'}</strong>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function moduleState(modules: ModuleStatus[] | null, id: string): string {
+  if (!modules) return 'memuat…';
+  const m = modules.find((x) => x.id === id);
+  if (!m) return 'tidak terdaftar';
+  if (m.ready) return 'siap';
+  return m.state === 'stopped' ? 'berhenti' : m.state === 'not_configured' ? 'belum dikonfigurasi' : m.state === 'status_only' ? 'per job' : m.state;
+}
+
+function AiEngines({ modules }: { modules: ModuleStatus[] | null }) {
+  const rows: { icon: IconName; label: string; value: string }[] = [
+    { icon: 'transcribe', label: 'Whisper', value: moduleState(modules, 'whisper') },
+    { icon: 'translate', label: 'Hy-MT3', value: moduleState(modules, 'hymt3') },
+    { icon: 'cloud', label: 'GenVora-Cloud', value: moduleState(modules, 'cloud') },
+    { icon: 'film', label: 'FFmpeg/yt-dlp', value: moduleState(modules, 'tools') },
+  ];
+  const known = modules?.filter((m) => ['whisper', 'hymt3', 'cloud'].includes(m.id)) ?? [];
+  const ready = known.filter((m) => m.ready).length;
+  return (
+    <section className="panel mini-panel" aria-label="Mesin AI">
+      <div className="panel-head">
+        <h2>
+          <Icon name="spark" /> Mesin AI
+        </h2>
+        <Link className="panel-link" to="/providers">
+          Lihat provider
+        </Link>
+      </div>
+      <div className="engine-body">
+        <Ring percent={known.length ? (ready / known.length) * 100 : null} label={`Modul siap ${ready} dari ${known.length}`} />
+        <ul className="engine-list">
+          {rows.map((row) => (
+            <li key={row.label}>
+              <span>
+                <Icon name={row.icon} /> {row.label}
+              </span>
+              <strong className={row.value === 'siap' ? 'ok' : ''}>{row.value}</strong>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <p className="panel-note">
+        Ring: modul siap {ready}/{known.length || '—'} (status nyata)
+      </p>
+    </section>
+  );
+}
+
+function Monitoring({ resources }: { resources: SystemResources | null }) {
+  const rows = [
+    { label: 'CPU', value: pct(resources?.cpu.percent) },
+    { label: 'RAM', value: pct(resources?.memory.percent) },
+    { label: 'GPU', value: pct(resources?.gpu.percent) },
+    {
+      label: 'Network',
+      value:
+        resources?.network.rx_bytes_per_sec == null && resources?.network.tx_bytes_per_sec == null
+          ? 'tidak tersedia'
+          : `↓ ${formatBytes(resources?.network.rx_bytes_per_sec ?? 0)}/dtk ↑ ${formatBytes(resources?.network.tx_bytes_per_sec ?? 0)}/dtk`,
+    },
+  ];
+  return (
+    <section className="panel mini-panel resource-panel" aria-label="Monitoring sistem">
+      <div className="panel-head">
+        <h2>
+          <Icon name="server" /> Monitoring
+        </h2>
+        <span className="panel-note">mesin lokal</span>
+      </div>
+      <div className="engine-body">
+        <Ring percent={resources?.cpu.percent ?? null} label={`CPU ${pct(resources?.cpu.percent)}`} />
+        <ul className="engine-list">
+          {rows.map((row) => (
+            <li key={row.label}>
+              <span>{row.label}</span>
+              <strong>{resources ? row.value : 'memuat…'}</strong>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <p className="panel-note">Ring: CPU saat ini; tidak terbaca = tidak tersedia</p>
+    </section>
+  );
+}
+
+function Storage({ media, resources }: { media: MediaRecord[]; resources: SystemResources | null }) {
+  const originalBytes = media.reduce((sum, m) => sum + m.size_bytes, 0);
+  const duration = media.reduce((sum, m) => sum + (m.info.duration_secs ?? 0), 0);
+  const playable = media.filter((m) => m.browser_playable || m.playback_file).length;
+  return (
+    <section className="panel mini-panel" aria-label="Penyimpanan">
+      <div className="panel-head">
+        <h2>
+          <Icon name="folder" /> Penyimpanan
+        </h2>
+        <Link className="panel-link" to="/library">
+          Lihat pustaka
+        </Link>
+      </div>
+      <div className="engine-body">
+        <Ring percent={resources?.disk.percent ?? null} label={`Disk storage ${pct(resources?.disk.percent)}`} />
+        <ul className="engine-list">
+          <li>
+            <span>Video asli</span>
+            <strong>{formatBytes(originalBytes)}</strong>
+          </li>
+          <li>
+            <span>Total durasi</span>
+            <strong>{formatDuration(duration)}</strong>
+          </li>
+          <li>
+            <span>Siap diputar</span>
+            <strong>
+              {playable.toLocaleString('id-ID')}/{media.length.toLocaleString('id-ID')}
+            </strong>
+          </li>
+          <li>
+            <span>Disk bebas</span>
+            <strong>
+              {resources?.disk.available_bytes == null ? 'tidak tersedia' : formatBytes(resources.disk.available_bytes)}
+            </strong>
+          </li>
+        </ul>
+      </div>
+      <p className="panel-note">Ring: disk folder storage terpakai</p>
     </section>
   );
 }
 
 export function Dashboard() {
-  const { jobs, active, live } = useJobs();
-  const [health, setHealth] = useState<Health | null>(null);
-  const [offline, setOffline] = useState(false);
-  const [media, setMedia] = useState<MediaRecord[] | null>(null);
-  const [mediaError, setMediaError] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  const { jobs, live } = useJobs();
+  const [media, setMedia] = useState<MediaRecord[]>([]);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [modules, setModules] = useState<ModuleStatus[] | null>(null);
+  const [resources, setResources] = useState<SystemResources | null>(null);
+  const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
-    api.health().then(setHealth).catch(() => setOffline(true));
-  }, []);
+    let alive = true;
+    const load = () => {
+      api.listMedia().then((items) => alive && setMedia(items)).catch(() => {});
+      api.dashboardStats().then((s) => alive && setStats(s)).catch(() => {});
+      api.modules().then((m) => alive && setModules(m.modules)).catch(() => {});
+      api.systemResources().then((r) => alive && setResources(r)).catch(() => {});
+      setNow(new Date());
+    };
+    load();
+    const timer = window.setInterval(load, 15000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []); // muat awal + interval 15 dtk; Aktivitas Langsung mengikuti jobs/SSE langsung
 
-  // Muat ulang saat job selesai (impor/konversi mengubah rekaman) dan sesudah
-  // upload dari Beranda; tanpa polling.
-  const finished = jobs.filter((j) => j.status === 'succeeded').length;
-  useEffect(() => {
-    api
-      .listMedia()
-      .then((items) => {
-        setMedia(items);
-        setMediaError(false);
-      })
-      .catch(() => setMediaError(true));
-  }, [finished, reloadKey]);
-
-  const orb = useMemo(() => orbState(jobs, live, now), [jobs, live, now]);
-
-  // Jam UI hanya berjalan untuk keluar dari keadaan terminal sesaat.
-  useEffect(() => {
-    if (orb.phase === 'idle' || orb.phase === 'running' || orb.phase === 'queued') return;
-    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
-    return () => window.clearInterval(timer);
-  }, [orb.phase]);
-
-  const items = media ?? [];
-  const activity = recentActivity(items, jobs);
-  const current = activeJob(jobs);
-  const linkText = !health
-    ? 'Tautan langsung atau HLS'
-    : health.features.ytdlp && health.features.ytdlp_installed
-      ? 'Langsung, HLS, atau impor dari situs'
-      : health.features.ytdlp
-        ? 'Langsung atau HLS; impor situs belum siap'
-        : 'Tautan langsung atau HLS';
+  const kpis = dashboardKpis(media, stats);
+  const series = useMemo(() => dailySeries(stats, now, 30), [stats, now]);
+  const state = orbState(jobs, live, Math.floor(now.getTime() / 1000));
+  const hour = now.getHours();
+  const greeting = hour < 11 ? 'Selamat pagi' : hour < 15 ? 'Selamat siang' : hour < 19 ? 'Selamat sore' : 'Selamat malam';
 
   return (
-    <div className="dash">
-      <div className="dash-hero">
-        <header className="hero">
-          <Orb variant="hero" phase={orb.phase} kind={orb.job?.kind ?? null} percent={orb.percent} live={live} />
-          <div className="hero-copy">
-            <h1>
-              GenVora-<em>Stream</em>
-            </h1>
-            <p className="hero-tagline">AI-Powered Video Processing Made Simple</p>
-            <p className="lead">Putar video dari tautan atau file lokal. Terjemahan bisa Anda matikan kapan saja, dan video asli tidak pernah diubah.</p>
-            <p className="orb-status" data-phase={orb.phase} data-live={live}>
-              <i aria-hidden="true" />
-              <span className="truncate">{orb.job ? `${orb.label} · ${jobSubject(orb.job, media)}` : orb.label}</span>
-            </p>
-            <nav className="hero-links" aria-label="Pintasan fitur">
-              {HERO_LINKS.map((item) => (
-                <Link key={item.label} to={item.to} aria-label={item.aria}>
-                  <Icon name={item.icon} />
-                  {item.label}
-                </Link>
-              ))}
-            </nav>
-          </div>
-        </header>
-        <SystemStatus health={health} offline={offline} media={media} active={active} live={live} />
+    <div className="page dashboard-page">
+      <section className="panel welcome-bar" aria-label="Sambutan dan aksi cepat">
+        <div className="welcome-text">
+          <h1>{greeting}, Akbar</h1>
+          <p>
+            <span className={`status-dot ${live ? 'on' : 'off'}`} aria-hidden="true" />
+            {live ? 'Terhubung' : 'Menyambung ulang…'} · {state.label}
+            {kpis.active != null ? ` · ${kpis.active.toLocaleString('id-ID')} pekerjaan aktif` : ''}
+          </p>
+        </div>
+        <span className="period-chip">30 hari terakhir</span>
+        <div className="welcome-actions">
+          <Link className="btn primary" to="/upload">
+            <Icon name="upload" /> Unggah
+          </Link>
+          <Link className="btn" to="/stream">
+            <Icon name="download" /> Impor
+          </Link>
+        </div>
+      </section>
+
+      <div className="kpi-grid">
+        <Kpi
+          icon="library"
+          label="Total Video"
+          value={kpis.totalVideos.toLocaleString('id-ID')}
+          sub={`${formatBytes(kpis.originalBytes)} · ${formatDuration(kpis.totalDurationSecs)}`}
+          spark={series.map((d) => d.imports)}
+          sparkLabel="Impor per hari 30 hari"
+        />
+        <Kpi
+          icon="check"
+          label="Pekerjaan Selesai"
+          value={num(kpis.succeeded)}
+          sub={kpis.failed == null ? 'memuat statistik…' : `${kpis.failed.toLocaleString('id-ID')} gagal · sepanjang riwayat`}
+          spark={series.map((d) => d.total - d.failed)}
+          sparkLabel="Pekerjaan bukan gagal per hari 30 hari"
+        />
+        <Kpi
+          icon="subtitles"
+          label="Transkrip & Terjemahan"
+          value={`${kpis.transcripts.toLocaleString('id-ID')} · ${kpis.translations.toLocaleString('id-ID')}`}
+          sub="transkrip · terjemahan tersimpan"
+          spark={series.map((d) => d.transcribe + d.translate)}
+          sparkLabel="Transkripsi dan terjemahan per hari 30 hari"
+        />
+        <Kpi
+          icon="bolt"
+          label="Rata-rata Selesai"
+          value={formatAvgCompletion(kpis.avgCompletionSecs)}
+          sub="sejak pekerjaan dibuat (termasuk antre)"
+          spark={series.map((d) => d.total)}
+          sparkLabel="Total pekerjaan per hari 30 hari"
+        />
       </div>
 
-      <div className="dash-import-grid">
-        <section aria-label="Import video">
-          <UploadDropzone
-            onUploaded={() => setReloadKey((k) => k + 1)}
-            aside={
-              <>
-                <span className="drop-or" aria-hidden="true">
-                  atau
-                </span>
-                <div className="drop-link">
-                  {/* yt-dlp backend generik dan opt-in: satu aksi jujur, tanpa tombol merek situs. */}
-                  <Link className="drop-link-card" to="/stream">
-                    <span className="drop-link-icon">
-                      <Icon name="link" />
-                    </span>
-                    <span>
-                      <strong>Tautan video</strong>
-                      <small className="muted">{linkText}</small>
-                    </span>
-                    <Icon name="arrow" />
-                  </Link>
-                  <p className="muted">Tautan dibuka di Streaming online; impor ke Pustaka butuh konfirmasi hak di sana.</p>
-                </div>
-              </>
-            }
-          />
-        </section>
-
-        <section className="glass-panel features" aria-label="Fitur utama">
-          <div className="panel-head">
-            <h2>
-              <Icon name="spark" className="panel-title-icon" />
-              Fitur Utama
-            </h2>
-          </div>
-          <div className="feature-grid">
-            {FEATURES.map((f) => (
-              <Link key={f.title} className="feature-card" to={f.to}>
-                <span className="feature-icon">
-                  <Icon name={f.icon} />
-                </span>
-                <span>
-                  <strong>{f.title}</strong>
-                  <small className="muted">{f.text}</small>
-                </span>
-              </Link>
-            ))}
-          </div>
-        </section>
+      <div className="dash-mid">
+        <ActivityChart stats={stats} now={now} />
+        <LiveActivity jobs={jobs} media={media} nowSecs={Math.floor(now.getTime() / 1000)} />
       </div>
 
-      <TrackLanes />
-
-      <div className="dash-activity-grid">
-        <section className="glass-panel recent" aria-label="Aktivitas terbaru">
-          <div className="panel-head">
-            <h2>
-              <Icon name="history" className="panel-title-icon" />
-              Aktivitas Terbaru
-            </h2>
-            <Link className="panel-more" to="/library">
-              Lihat Semua
-              <Icon name="arrow" />
-            </Link>
-          </div>
-          {media === null && !mediaError ? (
-            <p className="muted">Memuat…</p>
-          ) : mediaError && items.length === 0 ? (
-            <p className="alert" role="alert">
-              Daftar video tidak dapat dimuat.
-            </p>
-          ) : activity.length === 0 ? (
-            <p className="muted">Belum ada video. Mulai dari panel import di atas atau menu Unggah video.</p>
-          ) : (
-            <ul className="activity-rows">
-              {activity.map(({ media: rec, job }) => {
-                const percent = job?.status === 'running' ? jobPercent(job) : null;
-                return (
-                  <li key={rec.id}>
-                    {/* Tile ikon/resolusi/durasi: backend tidak punya thumbnail, jadi tidak ada gambar stok. */}
-                    <span className="media-tile" aria-hidden="true">
-                      <Icon name="film" />
-                      <small>{resolutionLabel(rec.info.video.width, rec.info.video.height)}</small>
-                      <em>{formatDuration(rec.info.duration_secs)}</em>
-                    </span>
-                    <div className="row-main">
-                      <Link to={`/watch/${rec.id}`} className="truncate" title={rec.display_name}>
-                        {rec.display_name}
-                      </Link>
-                      <span className="activity-status" data-status={job && isActiveJob(job) ? job.status : job?.status === 'failed' ? 'failed' : 'ready'}>
-                        <i aria-hidden="true" />
-                        <span className="truncate">{mediaStatusLabel(rec, job)}</span>
-                      </span>
-                      {percent !== null && job ? (
-                        <span className="activity-progress">
-                          <span className="bar" role="progressbar" aria-label={`${KIND_LABEL[job.kind]} ${rec.display_name}`} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
-                            <i style={{ width: `${percent}%` }} />
-                          </span>
-                          <small className="muted">{percent}%</small>
-                        </span>
-                      ) : (
-                        <span className="muted activity-meta">
-                          {formatBytes(rec.size_bytes)} · {formatDate(rec.created_at)}
-                        </span>
-                      )}
-                    </div>
-                    <Link className="round-action" to={`/watch/${rec.id}`} aria-label={`Buka ${rec.display_name}`}>
-                      <Icon name="play" />
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-
-        <ActiveProcess job={current} media={media} active={active} live={live} />
+      <div className="dash-bottom">
+        <TopFlows stats={stats} now={now} />
+        <AiEngines modules={modules} />
+        <Monitoring resources={resources} />
+        <Storage media={media} resources={resources} />
       </div>
     </div>
   );

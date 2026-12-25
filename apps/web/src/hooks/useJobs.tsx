@@ -1,6 +1,6 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { activeCount, latestJobFor, mergeJobList, upsertJob } from '../lib/jobs';
-import { api } from '../services/api';
+import { activeCount, latestJobFor, mergeJobList, removeJob, upsertJob } from '../lib/jobs';
+import { api, ApiError } from '../services/api';
 import type { Job, JobKind } from '../types';
 
 interface Ctx {
@@ -14,6 +14,7 @@ interface Ctx {
   importUrl: (url: string) => Promise<Job>;
   cancel: (jobId: string) => Promise<void>;
   retry: (jobId: string) => Promise<void>;
+  remove: (jobId: string, expectedStatus?: Job['status']) => Promise<void>;
 }
 
 const JobsContext = createContext<Ctx | null>(null);
@@ -27,6 +28,17 @@ export function JobsProvider({ children }: { children: ReactNode }) {
   const touched = useRef(new Map<string, number>());
   const touchSeq = useRef(0);
   const touch = useCallback((id: string) => touched.current.set(id, ++touchSeq.current), []);
+  // Job yang sudah dihapus selama sesi ini: snapshot HTTP/event basi tidak
+  // boleh menghidupkannya lagi. Id job tidak pernah dipakai ulang.
+  const deleted = useRef(new Set<string>());
+  const markDeleted = useCallback(
+    (id: string) => {
+      deleted.current.add(id);
+      touch(id);
+      setJobs((cur) => removeJob(cur, id));
+    },
+    [touch],
+  );
 
   useEffect(() => {
     let closed = false;
@@ -37,7 +49,7 @@ export function JobsProvider({ children }: { children: ReactNode }) {
         .then((j) => {
           if (closed) return;
           const liveIds = new Set([...touched.current].filter(([, n]) => n > start).map(([id]) => id));
-          setJobs((cur) => mergeJobList(j, cur, liveIds));
+          setJobs((cur) => mergeJobList(j, cur, liveIds, deleted.current));
         })
         .catch(() => undefined);
     };
@@ -51,8 +63,17 @@ export function JobsProvider({ children }: { children: ReactNode }) {
     es.addEventListener('job', (e) => {
       try {
         const job = JSON.parse((e as MessageEvent).data) as Job;
+        if (deleted.current.has(job.id)) return;
         touch(job.id);
         setJobs((cur) => upsertJob(cur, job));
+      } catch {
+        /* abaikan event rusak */
+      }
+    });
+    es.addEventListener('job_deleted', (e) => {
+      try {
+        const { id } = JSON.parse((e as MessageEvent).data) as { id?: string };
+        if (id) markDeleted(id);
       } catch {
         /* abaikan event rusak */
       }
@@ -65,7 +86,7 @@ export function JobsProvider({ children }: { children: ReactNode }) {
       closed = true;
       es.close();
     };
-  }, [touch]);
+  }, [touch, markDeleted]);
 
   const apply = useCallback(
     (j: Job) => {
@@ -86,10 +107,23 @@ export function JobsProvider({ children }: { children: ReactNode }) {
   );
   const cancel = useCallback((id: string) => api.cancelJob(id).then(apply), [apply]);
   const retry = useCallback((id: string) => api.retryJob(id).then(apply), [apply]);
+  const remove = useCallback(
+    async (id: string, expectedStatus?: Job['status']) => {
+      try {
+        await api.deleteJob(id, expectedStatus);
+      } catch (e) {
+        // Delete ganda: baris sudah hilang di server, jadi perlakukan sama
+        // seperti sukses dan bersihkan konteks lokal; error lain diteruskan.
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+      }
+      markDeleted(id);
+    },
+    [markDeleted],
+  );
 
   const value = useMemo<Ctx>(
-    () => ({ jobs, active: activeCount(jobs), live, jobFor: (m, k) => latestJobFor(jobs, m, k), prepare, transcribe, importUrl, cancel, retry }),
-    [jobs, live, prepare, transcribe, importUrl, cancel, retry],
+    () => ({ jobs, active: activeCount(jobs), live, jobFor: (m, k) => latestJobFor(jobs, m, k), prepare, transcribe, importUrl, cancel, retry, remove }),
+    [jobs, live, prepare, transcribe, importUrl, cancel, retry, remove],
   );
   return <JobsContext.Provider value={value}>{children}</JobsContext.Provider>;
 }

@@ -47,6 +47,11 @@ export type ModuleStatus = S['ModuleStatus'];
 export type ModulesResponse = S['ModulesResponse'];
 export type ModuleLogs = S['ModuleLogs'];
 export type ActiveWork = S['ActiveWork'];
+export type SystemResources = S['SystemResources'];
+export type DashboardStats = S['DashboardStats'];
+export type TrimMode = S['TrimMode'];
+export type TrimRequest = S['TrimRequest'];
+export type ClipInfo = S['ClipInfo'];
 
 /** Dapat diputar browser: file asli kompatibel, atau salinan hasil konversi sudah siap. */
 export const isPlayable = (m: MediaRecord): boolean => m.browser_playable || m.playback_file !== null;

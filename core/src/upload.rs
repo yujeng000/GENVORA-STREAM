@@ -29,6 +29,13 @@ pub async fn finalize_upload(st: &SharedState, tmp: &Path, size: u64, display_na
 /// terbantu): `auto_transcribe=false` menekan transkripsi otomatis global
 /// tanpa mengubah validasi, penempatan, atau persiapan playback.
 pub async fn finalize_upload_with_auto_transcribe(st: &SharedState, tmp: &Path, size: u64, display_name: String, id: Uuid, auto_transcribe: bool) -> Result<MediaRecord, ApiError> {
+    finalize_upload_with_options(st, tmp, size, display_name, id, auto_transcribe, true).await
+}
+
+/// Varian unggahan potong (v0.15.0): sumber hanya sementara, jadi penyiapan
+/// playback dan transkripsi video utuh dapat ditekan agar kerja tidak
+/// terbuang dan tidak berlomba dengan penghapusan sumber sesudah potong.
+pub async fn finalize_upload_with_options(st: &SharedState, tmp: &Path, size: u64, display_name: String, id: Uuid, auto_transcribe: bool, auto_prepare: bool) -> Result<MediaRecord, ApiError> {
     let fail = |e: ApiError| async move {
         let _ = tokio::fs::remove_file(tmp).await;
         Err::<MediaRecord, ApiError>(e)
@@ -59,6 +66,7 @@ pub async fn finalize_upload_with_auto_transcribe(st: &SharedState, tmp: &Path, 
         source_url: None,
         overrides: None,
         translations: Vec::new(),
+        clip: None,
         dubbings: Default::default(),
     };
     let finalize: Result<(), std::io::Error> = async {
@@ -72,7 +80,7 @@ pub async fn finalize_upload_with_auto_transcribe(st: &SharedState, tmp: &Path, 
         let _ = st.storage.delete(id).await;
         return Err(e.into());
     }
-    if !rec.browser_playable && st.config.auto_prepare {
+    if auto_prepare && !rec.browser_playable && st.config.auto_prepare {
         if let Err(e) = st.jobs.enqueue(JobKind::PreparePlayback, Some(id)).await {
             tracing::warn!("gagal menjadwalkan konversi: {e:?}");
         }

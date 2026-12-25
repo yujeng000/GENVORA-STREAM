@@ -192,6 +192,62 @@ pub async fn probe(path: &Path) -> Result<MediaInfo, String> {
     parse_probe(&run_ffprobe(path).await?)
 }
 
+/// Batas berkas thumbnail JPEG hasil ekstraksi frame.
+pub const MAX_THUMBNAIL_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Titik ambil frame: 10% durasi (menghindari layar hitam pembuka), dibatasi
+/// agar tetap di dalam video. Durasi tak diketahui -> 1 detik, lalu 0.
+pub fn thumbnail_seek_candidates(duration_secs: Option<f64>) -> Vec<f64> {
+    match duration_secs {
+        Some(d) if d.is_finite() && d >= 2.0 => vec![(d * 0.1).clamp(0.5, d - 0.5), 0.0],
+        Some(d) if d.is_finite() && d > 0.0 => vec![0.0],
+        _ => vec![1.0, 0.0],
+    }
+}
+
+/// Ekstrak satu frame asli video menjadi JPEG <=640px lebar di `tmp_out`
+/// (berkas sementara milik pemanggil; pemanggil yang memindahkannya ke cache
+/// sesudah validasi). Berbatas waktu 20 detik, hanya protokol file, tanpa
+/// shell. Gagal = Err; tidak ada gambar pengganti yang dikarang di sini.
+pub async fn extract_thumbnail(source: &Path, duration_secs: Option<f64>, tmp_out: &Path) -> Result<(), String> {
+    let mut last_err = "thumbnail tidak dapat dibuat".to_string();
+    for seek in thumbnail_seek_candidates(duration_secs) {
+        let _ = tokio::fs::remove_file(tmp_out).await;
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-v", "error", "-protocol_whitelist", "file", "-ss"])
+            .arg(format!("{seek:.3}"))
+            .arg("-i")
+            .arg(source)
+            .args(["-frames:v", "1", "-vf", "scale='min(640,iw)':-2", "-q:v", "4", "-f", "image2", "-y"])
+            .arg(tmp_out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        match tokio::time::timeout(Duration::from_secs(20), cmd.status()).await {
+            Ok(Ok(status)) if status.success() => {
+                match tokio::fs::metadata(tmp_out).await {
+                    Ok(m) if m.is_file() && m.len() > 0 && m.len() <= MAX_THUMBNAIL_BYTES => {
+                        // Pastikan benar JPEG, bukan berkas lain hasil muxer.
+                        let head = tokio::fs::read(tmp_out).await.unwrap_or_default();
+                        if head.len() >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF {
+                            return Ok(());
+                        }
+                        last_err = "hasil thumbnail bukan JPEG".into();
+                    }
+                    Ok(_) => last_err = "hasil thumbnail kosong atau terlalu besar".into(),
+                    Err(e) => last_err = format!("hasil thumbnail tidak terbaca: {e}"),
+                }
+            }
+            Ok(Ok(_)) => last_err = "ffmpeg gagal mengambil frame video".into(),
+            Ok(Err(e)) => last_err = format!("ffmpeg tidak dapat dijalankan: {e}"),
+            Err(_) => last_err = "ffmpeg terlalu lama mengambil frame (timeout)".into(),
+        }
+    }
+    let _ = tokio::fs::remove_file(tmp_out).await;
+    Err(last_err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +297,15 @@ mod tests {
         assert_eq!(i.video.fps, Some(29.97));
         assert_eq!(i.audio[0].language.as_deref(), Some("eng"));
         assert_eq!(i.duration_secs, Some(12.5));
+    }
+
+    #[test]
+    fn thumbnail_seek_stays_inside_video() {
+        assert_eq!(thumbnail_seek_candidates(Some(100.0)), vec![10.0, 0.0]);
+        assert_eq!(thumbnail_seek_candidates(Some(3.0)), vec![0.5, 0.0]);
+        assert_eq!(thumbnail_seek_candidates(Some(1.0)), vec![0.0]);
+        assert_eq!(thumbnail_seek_candidates(None), vec![1.0, 0.0]);
+        assert_eq!(thumbnail_seek_candidates(Some(f64::NAN)), vec![1.0, 0.0]);
     }
 
     #[test]

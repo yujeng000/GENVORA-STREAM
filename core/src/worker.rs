@@ -3,7 +3,7 @@ use crate::{
     jobs::{Job, JobKind, JobStatus},
     cloud, importer,
     transcode::{self, RunError},
-    transcribe, translate,
+    transcribe, translate, trim,
     SharedState,
 };
 use std::time::Duration;
@@ -35,6 +35,7 @@ async fn run_job(st: &SharedState, job: Job) {
         JobKind::ImportUrl => importer::run(st, &job, token).await,
         JobKind::Translate => translate::run(st, &job, token).await,
         JobKind::ImportCloud => cloud::run(st, &job, token).await,
+        JobKind::TrimVideo => trim::run(st, &job, token).await,
     };
     let (status, error) = match result {
         Ok(()) => (JobStatus::Succeeded, None),

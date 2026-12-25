@@ -14,7 +14,24 @@ use std::{
 use tokio::{fs, sync::Mutex};
 use uuid::Uuid;
 
-const SUBDIRS: [&str; 7] = ["uploads", "cache", "subtitles", "audio", "exports", "temp", "tus"];
+const SUBDIRS: [&str; 8] = ["uploads", "cache", "subtitles", "audio", "exports", "temp", "tus", "thumbnails"];
+
+/// Keterangan asal potongan video (v0.15.0). Opsional agar metadata lama
+/// tetap terbaca dan kode lama dapat mengabaikannya saat rollback.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ClipInfo {
+    /// ID sumber hanya selama sumber masih dipertahankan; kosong sesudah
+    /// sumber dihapus agar UI tidak membuat tautan rusak.
+    #[serde(default)]
+    pub source_media_id: Option<Uuid>,
+    pub source_name: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    #[serde(default)]
+    pub source_duration_ms: Option<u64>,
+    pub mode: String,
+    pub source_kept: bool,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct MediaRecord {
@@ -42,6 +59,9 @@ pub struct MediaRecord {
     /// Ringkasan terjemahan per bahasa tujuan (isi lengkap di storage/subtitles/<id>/translation.<lang>.json).
     #[serde(default)]
     pub translations: Vec<TranslationInfo>,
+    /// Rentang asal bila media ini hasil potong video (v0.15.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<ClipInfo>,
     /// Ringkasan lama v0.5 di `meta.json`: inert demi rollback (Pilihan A
     /// v0.12.0), tidak diekspos API, hanya ditulis ulang apa adanya oleh
     /// `save_record`. Media baru tidak mempunyai field ini di berkasnya.
@@ -87,6 +107,10 @@ impl Storage {
     pub fn temp_path(&self, id: Uuid) -> PathBuf {
         self.root.join("temp").join(format!("{id}.part"))
     }
+    /// Berkas sementara encode potong; nama hanya dari UUID job.
+    pub fn trim_temp_path(&self, job_id: Uuid) -> PathBuf {
+        self.root.join("temp").join(format!("trim-{job_id}.tmp.mp4"))
+    }
     pub fn import_dir(&self, job_id: Uuid) -> PathBuf {
         self.root.join("temp").join(format!("import-{job_id}"))
     }
@@ -122,6 +146,13 @@ impl Storage {
     }
     pub fn media_dir(&self, id: Uuid) -> PathBuf {
         self.root.join("uploads").join(id.to_string())
+    }
+    pub fn thumbnails_dir(&self) -> PathBuf {
+        self.root.join("thumbnails")
+    }
+    /// Cache frame asli Pustaka (v0.14.0); nama hanya dari UUID media.
+    pub fn thumbnail_path(&self, id: Uuid) -> PathBuf {
+        self.thumbnails_dir().join(format!("{id}.jpg"))
     }
     pub fn media_file(&self, rec: &MediaRecord) -> PathBuf {
         self.media_dir(rec.id).join(safe_name(&rec.file_name))
@@ -244,6 +275,7 @@ impl Storage {
         // Data turunan (subtitle, audio sementara) ikut dihapus bersama media.
         let _ = fs::remove_dir_all(self.subtitle_dir(id)).await;
         let _ = fs::remove_dir_all(self.audio_dir(id)).await;
+        let _ = fs::remove_file(self.thumbnail_path(id)).await;
         match fs::remove_dir_all(self.media_dir(id)).await {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),

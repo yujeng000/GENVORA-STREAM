@@ -116,12 +116,12 @@ async fn openapi_documents_every_route() {
     for path in [
         "/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/settings", "/api/sources/validate",
         "/api/sources/resolve", "/api/sources/import", "/api/uploads", "/api/tus", "/api/tus/{id}", "/api/media", "/api/media/{id}",
-        "/api/media/{id}/stream", "/api/media/{id}/prepare", "/api/media/{id}/transcribe", "/api/media/{id}/transcript",
+        "/api/media/{id}/stream", "/api/media/{id}/thumbnail", "/api/media/{id}/prepare", "/api/media/{id}/trim", "/api/media/{id}/transcribe", "/api/media/{id}/transcript",
         "/api/media/{id}/transcript.vtt", "/api/media/{id}/transcript.srt", "/api/jobs", "/api/jobs/{id}", "/api/jobs/{id}/cancel",
         "/api/jobs/{id}/retry", "/api/events", "/api/relay", "/api/relay/{id}/x",
         "/api/media/{id}/settings", "/api/media/{id}/translate", "/api/media/{id}/translation",
         "/api/media/{id}/subtitle.vtt", "/api/media/{id}/subtitle.srt", "/api/translation",
-        "/api/providers", "/api/providers/history", "/api/modules", "/api/modules/start-all",
+        "/api/providers", "/api/providers/history", "/api/system/resources", "/api/modules", "/api/modules/start-all",
         "/api/modules/{id}/start", "/api/modules/{id}/stop", "/api/modules/{id}/restart", "/api/modules/{id}/logs",
     ] {
         assert!(spec.contains(&format!("\n  {path}:")), "OpenAPI belum mendokumentasikan {path}");

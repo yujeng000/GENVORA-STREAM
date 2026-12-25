@@ -50,7 +50,11 @@ export function TranscriptPanel({ rec, videoRef, time, onChanged, subtitleMode, 
   useEffect(() => {
     const list = listRef.current;
     const el = list?.children[idx] as HTMLElement | undefined;
-    if (list && el) list.scrollTo({ top: el.offsetTop - list.clientHeight / 2 + el.clientHeight / 2, behavior: 'smooth' });
+    if (list && el) {
+      // prefers-reduced-motion: lompat langsung tanpa animasi gulir.
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      list.scrollTo({ top: el.offsetTop - list.clientHeight / 2 + el.clientHeight / 2, behavior: reduced ? 'auto' : 'smooth' });
+    }
   }, [idx]);
 
   const act = (fn: () => Promise<unknown>) => fn().then(() => setError(null)).catch((e: Error) => setError(e.message));

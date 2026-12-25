@@ -17,7 +17,7 @@ import { Icon } from './Icon';
  * satu input berlabel, hasil berupa tautan biasa yang dapat ditab, Enter
  * membuka hasil pertama, panah bawah memindah fokus ke hasil, Escape menutup.
  */
-export function AppHeader({ live }: { live: boolean }) {
+export function AppHeader({ live, active = 0 }: { live: boolean; active?: number }) {
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [media, setMedia] = useState<MediaRecord[] | null>(null);
@@ -64,8 +64,8 @@ export function AppHeader({ live }: { live: boolean }) {
   return (
     <header className="app-header">
       <p className="header-tagline">
-        Transform Your Video
-        <span>with the Power of AI</span>
+        GENVORA INTELLIGENCE SYSTEM
+        <span>Biru Neon Antariksa AI</span>
       </p>
       <div className="header-tools">
         <div
@@ -120,6 +120,12 @@ export function AppHeader({ live }: { live: boolean }) {
             </div>
           )}
         </div>
+        {active > 0 && (
+          <span className="live-pill job-pill" role="status">
+            <i aria-hidden="true" />
+            {active} pekerjaan aktif
+          </span>
+        )}
         <span className="live-pill" data-live={live}>
           <i aria-hidden="true" />
           {live ? 'Terhubung langsung' : 'Menyambung ulang…'}

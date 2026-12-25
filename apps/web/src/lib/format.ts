@@ -11,7 +11,7 @@ export function formatDuration(secs: number | null | undefined): string {
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let v = bytes;
+  let v = Math.round(bytes);
   let i = 0;
   while (v >= 1024 && i < units.length - 1) {
     v /= 1024;

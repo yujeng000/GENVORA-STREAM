@@ -54,12 +54,12 @@ export function UploadDropzone({ aside, onUploaded }: Props) {
     setPhase('uploading');
     abort.current = new AbortController();
     try {
-      const id = await tusUpload(f, {
+      const uploaded = await tusUpload(f, {
         onProgress: (loaded, total) => setProgress({ loaded, total }),
         onResume: setResumedFrom,
         signal: abort.current.signal,
       });
-      const rec = await api.getMedia(id);
+      const rec = await api.getMedia(uploaded.mediaId);
       setResult(rec);
       setPhase('done');
       onUploaded?.(rec);

@@ -77,6 +77,7 @@ export function jobSubject(job: Job, media: MediaRecord[] | null): string {
   if (rec) return rec.display_name;
   if (job.kind === 'import_url' && !job.media_id) return hostOf(importUrlOf(job)) || 'Tautan';
   if (job.kind === 'import_cloud' && !job.media_id) return 'Cloud';
+  if (job.kind === 'trim_video' && typeof job.params?.source_name === 'string') return job.params.source_name;
   if (media === null) return 'Memuat media…';
   if (job.kind === 'import_url') return hostOf(importUrlOf(job)) || 'Tautan';
   if (job.kind === 'import_cloud') return 'Cloud';
@@ -152,7 +153,7 @@ interface PageEntry extends SearchResult {
 export const SEARCH_PAGES: PageEntry[] = [
   { id: 'page-home', label: 'Beranda', hint: 'Status sistem dan proses aktif', to: '/', kind: 'page', keywords: 'dashboard utama status orb proses aktif' },
   { id: 'page-stream', label: 'Streaming online', hint: 'Putar atau impor dari tautan video', to: '/stream', kind: 'page', keywords: 'stream tautan url link hls relay impor online' },
-  { id: 'page-upload', label: 'Unggah video', hint: 'Drag & drop file video lokal', to: '/upload', kind: 'page', keywords: 'upload unggah file lokal drag drop import' },
+  { id: 'page-upload', label: 'Unggah video', hint: 'Video utuh atau potong bagian dari file lokal', to: '/upload', kind: 'page', keywords: 'upload unggah file lokal drag drop import potong trim bagian' },
   { id: 'page-library', label: 'Pustaka', hint: 'Semua video yang tersimpan', to: '/library', kind: 'page', keywords: 'pustaka library video daftar koleksi' },
   { id: 'page-subtitles', label: 'Subtitle & transkrip', hint: 'Transkripsi ucapan menjadi teks', to: '/subtitles', kind: 'page', keywords: 'subtitle transkrip transkripsi transcribe srt vtt teks' },
   { id: 'page-translate', label: 'Terjemahan per video', hint: 'Buka video di Pustaka untuk menerjemahkan', to: '/library', kind: 'page', keywords: 'terjemahan translate bahasa subtitle' },
@@ -177,4 +178,114 @@ export function searchItems(query: string, media: MediaRecord[], limit = 8): Sea
     .filter((m) => normalize(m.display_name).includes(q))
     .map((m) => ({ id: `video-${m.id}`, label: m.display_name, hint: 'Video di Pustaka', to: `/watch/${m.id}`, kind: 'video' as const }));
   return [...pages, ...videos].slice(0, limit);
+}
+
+/* ---------- dashboard padat rev3: KPI, grafik, aktivitas langsung ---------- */
+
+import type { DashboardStats } from '../types';
+
+export interface DashboardKpis {
+  totalVideos: number;
+  originalBytes: number;
+  totalDurationSecs: number;
+  succeeded: number | null;
+  failed: number | null;
+  active: number | null;
+  transcripts: number;
+  translations: number;
+  avgCompletionSecs: number | null;
+}
+
+/** KPI dari daftar media nyata + agregat backend; stats belum termuat = null, bukan 0. */
+export function dashboardKpis(media: MediaRecord[], stats: DashboardStats | null): DashboardKpis {
+  return {
+    totalVideos: media.length,
+    originalBytes: media.reduce((sum, m) => sum + m.size_bytes, 0),
+    totalDurationSecs: media.reduce((sum, m) => sum + (m.info.duration_secs ?? 0), 0),
+    succeeded: stats ? stats.totals.succeeded : null,
+    failed: stats ? stats.totals.failed : null,
+    active: stats ? stats.totals.queued + stats.totals.running : null,
+    transcripts: media.filter((m) => m.transcript).length,
+    translations: media.reduce((sum, m) => sum + m.translations.length, 0),
+    avgCompletionSecs: stats ? stats.totals.avg_completion_secs : null,
+  };
+}
+
+export interface DayPoint {
+  day: string;
+  label: string;
+  transcribe: number;
+  translate: number;
+  imports: number;
+  prepare: number;
+  trim: number;
+  failed: number;
+  total: number;
+}
+
+const dayKey = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/**
+ * Deret harian lengkap `days` hari berakhir hari ini (tanggal lokal browser),
+ * hari tanpa job bernilai 0 apa adanya. Baris backend di luar jendela diabaikan.
+ */
+export function dailySeries(stats: DashboardStats | null, now: Date, days = 30): DayPoint[] {
+  const byDay = new Map((stats?.daily ?? []).map((d) => [d.day, d]));
+  const out: DayPoint[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const key = dayKey(date);
+    const row = byDay.get(key);
+    out.push({
+      day: key,
+      label: date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }),
+      transcribe: row?.transcribe ?? 0,
+      translate: row?.translate ?? 0,
+      imports: (row?.import_url ?? 0) + (row?.import_cloud ?? 0),
+      prepare: row?.prepare_playback ?? 0,
+      trim: row?.trim_video ?? 0,
+      failed: row?.failed ?? 0,
+      total: row?.total ?? 0,
+    });
+  }
+  return out;
+}
+
+/** Titik polyline SVG; nilai semua nol menjadi garis dasar datar, bukan garis contoh. */
+export function chartPoints(values: number[], width: number, height: number, max: number): string {
+  if (values.length === 0) return '';
+  const top = Math.max(1, max);
+  const stepX = values.length > 1 ? width / (values.length - 1) : 0;
+  return values
+    .map((v, i) => `${(i * stepX).toFixed(1)},${(height - (Math.min(v, top) / top) * (height - 6) - 3).toFixed(1)}`)
+    .join(' ');
+}
+
+export function formatAvgCompletion(secs: number | null): string {
+  if (secs == null || !Number.isFinite(secs) || secs < 0) return '—';
+  if (secs < 60) return `${Math.round(secs)} dtk`;
+  if (secs < 3600) return `${(secs / 60).toFixed(secs < 600 ? 1 : 0).replace('.', ',')} mnt`;
+  return `${(secs / 3600).toFixed(1).replace('.', ',')} jam`;
+}
+
+/** Waktu relatif jujur dari timestamp backend; masa depan kecil dianggap baru saja. */
+export function relativeTime(unixSecs: number, nowSecs: number): string {
+  const diff = Math.max(0, nowSecs - unixSecs);
+  if (diff < 60) return 'baru saja';
+  if (diff < 3600) return `${Math.floor(diff / 60)} mnt lalu`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} jam lalu`;
+  if (diff < 30 * 86400) return `${Math.floor(diff / 86400)} hari lalu`;
+  return new Date(unixSecs * 1000).toLocaleDateString('id-ID', { dateStyle: 'medium' });
+}
+
+/** Job terbaru untuk Aktivitas Langsung: aktif dulu, lalu terakhir berubah. */
+export function liveActivity(jobs: Job[], limit = 6): Job[] {
+  return jobs
+    .slice()
+    .sort((a, b) => {
+      const rank = (j: Job) => (j.status === 'running' ? 0 : j.status === 'queued' ? 1 : 2);
+      return rank(a) - rank(b) || b.updated_at - a.updated_at || b.created_at - a.created_at;
+    })
+    .slice(0, limit);
 }

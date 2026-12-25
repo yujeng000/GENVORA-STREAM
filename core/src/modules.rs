@@ -1119,6 +1119,22 @@ impl Supervisor {
         Some(self.status_of(module, active_work).await)
     }
 
+    /// Potret (id, PID) tanpa health probe, untuk monitoring resource:
+    /// hanya modul yang dikelola supervisor; status-only tidak pernah
+    /// diberi PID proses asing.
+    pub async fn pid_snapshot(&self) -> Vec<(String, Option<u32>)> {
+        let mut out = Vec::with_capacity(self.modules.len());
+        for module in &self.modules {
+            let pid = if module.spec.control == ModuleControl::Managed {
+                module.state.read().await.pid
+            } else {
+                None
+            };
+            out.push((module.spec.id.as_str().to_string(), pid));
+        }
+        out
+    }
+
     pub fn logs(&self, id: ModuleId, limit: usize) -> Result<Vec<String>, ModuleActionError> {
         let Some(module) = self.by_id.get(&id) else {
             return Err(ModuleActionError { status: 404, message: "Modul tidak dikenal.".into(), module: None });

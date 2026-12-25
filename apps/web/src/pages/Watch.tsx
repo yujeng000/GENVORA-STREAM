@@ -6,6 +6,7 @@ import { PrepareStatus } from '../components/PrepareStatus';
 import { TranslationPanel } from '../components/TranslationPanel';
 import { TrackLanes } from '../components/TrackLanes';
 import { TranscriptPanel } from '../components/TranscriptPanel';
+import { TrimPanel } from '../components/TrimPanel';
 import { useJobs } from '../hooks/useJobs';
 import { useOptions } from '../hooks/useOptions';
 import { useTranslationStatus } from '../hooks/useTranslationStatus';
@@ -13,6 +14,7 @@ import { useVideoSettings } from '../hooks/useVideoSettings';
 import { needsRefresh, needsTranscriptRefresh } from '../lib/jobs';
 import { applyOverrides, effectiveOptions } from '../lib/options';
 import { isTerminal, planSubtitle } from '../lib/translation';
+import { clipLabel } from '../lib/trim';
 import { api } from '../services/api';
 import type { MediaRecord, Translation } from '../types';
 import { isPlayable } from '../types';
@@ -82,10 +84,12 @@ export function Watch() {
   return (
     <>
       <h1 className="truncate">{rec.display_name}</h1>
+      {clipLabel(rec) && <p><span className="tag tag-ok">{clipLabel(rec)}</span></p>}
       {isPlayable(rec) ? (
         <Player
           key={rec.playback_file ?? 'asli'}
           src={api.streamUrl(rec.id)}
+          poster={api.thumbnailUrl(rec.id)}
           videoRef={videoRef}
           onTime={setTime}
           subtitle={subtitlePlan.track}
@@ -113,6 +117,7 @@ export function Watch() {
         onDelete={(lang) => void act(() => api.deleteTranslation(id, lang).then(() => reload()))}
       />
       <TranscriptPanel rec={rec} videoRef={videoRef} time={time} onChanged={reload} subtitleMode={eff.subtitle_mode} translation={translation} />
+      <TrimPanel rec={rec} videoRef={videoRef} targetLanguage={target} playable={isPlayable(rec)} />
       <MediaFacts rec={rec} />
     </>
   );

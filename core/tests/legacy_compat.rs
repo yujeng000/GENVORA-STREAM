@@ -249,7 +249,7 @@ async fn legacy_dub_jobs_and_tts_history_are_inert_and_hidden() {
 
     let (_, _, b) = send(&e2.app, get("/api/providers")).await;
     let providers = as_json(&b);
-    assert_eq!(providers["version"], "0.13.0");
+    assert_eq!(providers["version"], "1.0.0");
     assert!(providers.get("tts").is_none(), "{providers}");
     assert_eq!(
         (providers["jobs"]["queued"].as_u64(), providers["jobs"]["running"].as_u64(), providers["jobs"]["succeeded"].as_u64()),

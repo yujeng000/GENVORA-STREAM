@@ -32,7 +32,10 @@ export type IconName =
   | 'server'
   | 'folder'
   | 'cloud'
-  | 'logout';
+  | 'logout'
+  | 'collapse'
+  | 'expand'
+  | 'scissors';
 
 const PATHS: Record<IconName, ReactNode> = {
   home: (
@@ -164,6 +167,15 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <path d="M14 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" />
       <path d="M4 12h11M11.5 7.5 16 12l-4.5 4.5" />
+    </>
+  ),
+  collapse: <path d="m14.5 5-7 7 7 7M20 5l-7 7 7 7" />,
+  expand: <path d="m9.5 5 7 7-7 7M4 5l7 7-7 7" />,
+  scissors: (
+    <>
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="6" cy="18" r="2.5" />
+      <path d="m8.2 7.8 11.3 10.2M8.2 16.2 19.5 6" />
     </>
   ),
 };

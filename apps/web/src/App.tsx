@@ -5,6 +5,7 @@ import { Icon, type IconName } from './components/Icon';
 import { BotanicalBackdrop, Orb } from './components/Orb';
 import { useAuth } from './hooks/useAuth';
 import { useJobs } from './hooks/useJobs';
+import { orbState } from './lib/dashboard';
 import { NotFound } from './pages/NotFound';
 import { Dashboard } from './pages/Dashboard';
 import { Library } from './pages/Library';
@@ -32,10 +33,29 @@ const NAV: { to: string; label: string; icon: IconName; end?: boolean }[] = [
 
 export function App() {
   const { authRequired, logout } = useAuth();
-  const { active, live } = useJobs();
+  const { jobs, active, live } = useJobs();
+  const orb = orbState(jobs, live, Math.floor(Date.now() / 1000));
   const { pathname } = useLocation();
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState(false);
+  // Sidebar command center dapat diperkecil (v0.14.0); pilihan hanya
+  // preferensi tampilan lokal. Label menu tetap ada sebagai aria-label.
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem('gv-rail-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleRail = () =>
+    setCollapsed((prev) => {
+      try {
+        window.localStorage.setItem('gv-rail-collapsed', prev ? '0' : '1');
+      } catch {
+        /* penyimpanan lokal tidak tersedia: pilihan berlaku sesi ini saja */
+      }
+      return !prev;
+    });
 
   // Versi dan keadaan backend di rail adalah `health` apa adanya; nomor
   // rilis tidak pernah dikarang UI.
@@ -47,11 +67,11 @@ export function App() {
   }, []);
 
   return (
-    <div className="shell">
+    <div className="shell" data-collapsed={collapsed}>
       <BotanicalBackdrop />
       <aside className="rail">
         <NavLink to="/" className="brand" aria-label="GenVora-Stream, ke beranda">
-          <Orb variant="brand" phase={active > 0 ? 'running' : 'idle'} live={live} />
+          <Orb variant="brand" phase={orb.phase} kind={orb.job?.kind ?? null} live={live} />
           <span className="brand-text">
             <span className="brand-name">
               GenVora-<em>Stream</em>
@@ -61,7 +81,7 @@ export function App() {
         </NavLink>
         <nav aria-label="Menu utama">
           {NAV.map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.end}>
+            <NavLink key={item.to} to={item.to} end={item.end} aria-label={item.label} title={collapsed ? item.label : undefined}>
               <Icon name={item.icon} />
               <span className="rail-label">{item.label}</span>
               {item.to === '/queue' && active > 0 && (
@@ -72,8 +92,26 @@ export function App() {
             </NavLink>
           ))}
         </nav>
+        <button
+          type="button"
+          className="rail-toggle"
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? 'Perluas menu' : 'Perkecil menu'}
+          title={collapsed ? 'Perluas menu' : 'Perkecil menu'}
+          onClick={toggleRail}
+        >
+          <Icon name={collapsed ? 'expand' : 'collapse'} />
+          <span className="rail-label">{collapsed ? 'Perluas menu' : 'Perkecil menu'}</span>
+        </button>
         {/* Kartu status lokal nyata, bukan paket Pro dan bukan tautan rute kedua. */}
         <div className="rail-status">
+          {/* Status sistem/pekerjaan ringkas dari data nyata (rev4). */}
+          <div className="rail-system" role="status">
+            <span className="rail-system-text">
+              <strong>Status sistem</strong>
+              <small>{orb.label}</small>
+            </span>
+          </div>
           <p className="rail-online" data-ok={health !== null && !healthError}>
             <i aria-hidden="true" />
             {health ? 'Online' : healthError ? 'Backend tidak terhubung' : 'Memeriksa…'}
@@ -82,18 +120,24 @@ export function App() {
           <p className="muted">
             {active > 0 ? `${active} pekerjaan aktif` : 'Tidak ada proses aktif'} · {live ? 'koneksi langsung' : 'menyambung ulang…'}
           </p>
+          {/* AGPL-3.0 bagian 13: pengguna jaringan harus bisa memperoleh kode sumber. */}
+          <p className="muted">
+            <a href="https://github.com/yujeng000/GENVORA-STREAM" target="_blank" rel="noreferrer">
+              Kode sumber (AGPL-3.0)
+            </a>
+          </p>
         </div>
         {authRequired && (
           <nav aria-label="Sesi" className="rail-later">
-            <button className="rail-logout" onClick={() => void logout()}>
+            <button className="rail-logout" aria-label="Keluar" title={collapsed ? 'Keluar' : undefined} onClick={() => void logout()}>
               <Icon name="logout" />
-              Keluar
+              <span className="rail-label">Keluar</span>
             </button>
           </nav>
         )}
       </aside>
       <div className="content">
-        <AppHeader live={live} />
+        <AppHeader live={live} active={active} />
         <main className={pathname === '/' ? 'main main-wide' : 'main'}>
           <Routes>
             <Route path="/" element={<Dashboard />} />

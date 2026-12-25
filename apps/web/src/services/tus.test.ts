@@ -41,6 +41,16 @@ describe('tus helpers', () => {
     }
   });
 
+  it('metadata niat potong dan fingerprint rentang berbeda', () => {
+    const trim = { startMs: 600_000, endMs: 1_500_000, mode: 'trim_transcribe_translate' as const, targetLanguage: 'id' };
+    const meta = encodeMetadata('film.mkv', trim);
+    const decoded = Object.fromEntries(meta.split(',').map((pair) => { const [k, v] = pair.split(' '); return [k, atob(v)]; }));
+    expect(decoded).toMatchObject({ filename: 'film.mkv', trim_start_ms: '600000', trim_end_ms: '1500000', trim_mode: 'trim_transcribe_translate', keep_original: 'false', target_language: 'id' });
+    const a = { name: 'a.mp4', size: 1, lastModified: 5 } as File;
+    expect(fingerprint(a, trim)).not.toBe(fingerprint(a, { ...trim, endMs: 1_200_000 }));
+    expect(fingerprint(a, trim)).not.toBe(fingerprint(a));
+  });
+
   it('fingerprint membedakan file berbeda', () => {
     const a = { name: 'a.mp4', size: 1, lastModified: 5 } as File;
     expect(fingerprint(a)).toBe(fingerprint({ ...a } as File));

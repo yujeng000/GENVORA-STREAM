@@ -12,10 +12,12 @@ interface Props {
   /** Subtitle WebVTT yang ditampilkan di atas video (bila ada). */
   subtitle?: SubtitleTrack | null;
   videoRef?: RefObject<HTMLVideoElement>;
+  /** Poster frame asli video lokal (v0.14.0); kosong untuk tautan luar. */
+  poster?: string;
   onTime?: (seconds: number) => void;
 }
 
-export function Player({ src, kind = 'direct', subtitle, videoRef, onTime }: Props) {
+export function Player({ src, kind = 'direct', subtitle, videoRef, onTime, poster }: Props) {
   const own = useRef<HTMLVideoElement>(null);
   const ref = videoRef ?? own;
   const [error, setError] = useState<string | null>(null);
@@ -61,6 +63,7 @@ export function Player({ src, kind = 'direct', subtitle, videoRef, onTime }: Pro
         controls
         playsInline
         preload="metadata"
+        poster={poster}
         crossOrigin={undefined}
         onTimeUpdate={(e) => onTime?.(e.currentTarget.currentTime)}
         onError={() => kind === 'direct' && setError(relayed ? 'Video tidak dapat diputar lewat relay. Format atau codec-nya mungkin tidak didukung, atau sumber menolak akses.' : 'Video tidak dapat diputar di browser ini. Format atau codec-nya mungkin tidak didukung, atau tautan tidak dapat diakses.')}

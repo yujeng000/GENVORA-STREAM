@@ -28,6 +28,8 @@ async fn api_is_protected_when_password_is_set() {
     }
     let (s, _, _) = send(&e.app, json_req("PUT", "/api/settings", settings(true, "both", "id"))).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _, _) = send(&e.app, json_req("POST", "/api/media/00000000-0000-0000-0000-000000000000/trim", json!({"start_ms":0,"end_ms":2000,"mode":"trim_only"}))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, _, _) = send(&e.app, Request::post("/api/tus").header("tus-resumable", "1.0.0").header("upload-length", "10").body(Body::empty()).unwrap()).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 

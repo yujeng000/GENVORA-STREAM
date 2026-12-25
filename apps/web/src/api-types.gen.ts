@@ -1140,7 +1140,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** tus creation. Header Tus-Resumable, Upload-Length, Upload-Metadata (filename base64). */
+        /** tus creation. Header Tus-Resumable, Upload-Length, Upload-Metadata (filename base64; opsional niat potong trim_start_ms, trim_end_ms, trim_mode, keep_original, target_language, semuanya base64 dan divalidasi ketat). Unggahan potong tidak menjadwalkan penyiapan/transkripsi video utuh. */
         post: {
             parameters: {
                 query?: never;
@@ -1251,7 +1251,7 @@ export interface paths {
                 };
             };
         };
-        /** Offset saat ini (Upload-Offset). Setelah selesai juga mengembalikan X-Genvora-Media-Id. */
+        /** Offset saat ini (Upload-Offset). Setelah selesai juga mengembalikan X-Genvora-Media-Id dan, untuk unggahan potong, X-Genvora-Trim-Job-Id atau X-Genvora-Trim-Error; HEAD membuat job potong secara idempoten bila respons final hilang. */
         head: {
             parameters: {
                 query?: never;
@@ -1487,6 +1487,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/media/{id}/thumbnail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** Thumbnail JPEG dari frame asli video (v0.14.0, terautentikasi). Dibuat malas saat pertama diminta (video lama ikut dapat), lebar maks 640px, di-cache di storage dan ikut terhapus bersama media. Ekstraksi gagal menjawab 404 jujur; tidak ada gambar stok/pengganti. */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description JPEG frame asli */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "image/jpeg": string;
+                    };
+                };
+                /** @description Media tidak ada atau frame tidak dapat diambil */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/media/{id}/prepare": {
         parameters: {
             query?: never;
@@ -1520,6 +1567,71 @@ export interface paths {
                     };
                 };
                 /** @description Sudah dapat diputar */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/{id}/trim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Potong bagian video (v0.15.0, terautentikasi). Encode ulang FFmpeg pada titik mulai tepat; hasil adalah media potongan baru. UI selalu memakai keep_original=false (simpan potongan saja): sumber dihapus hanya sesudah potongan terprobe/tercatat dan penjadwalan lanjutan dicoba. Gagal/batal sebelum itu mempertahankan sumber. Hanya satu pekerjaan aktif untuk sumber yang sama. */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["TrimRequest"];
+                };
+            };
+            responses: {
+                /** @description Job trim_video dibuat */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Job"];
+                    };
+                };
+                /** @description Rentang atau bahasa tujuan tidak valid */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Media tidak ada */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Pekerjaan lain aktif untuk sumber ini */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -2301,6 +2413,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Monitoring resource mesin lokal dan modul GenVora (v0.14.0, terautentikasi, hanya baca): CPU, RAM, GPU/suhu/VRAM bila sysfs terbaca, disk folder storage, laju network non-loopback, dan CPU/RAM per modul milik supervisor. Metrik yang tidak terbaca adalah null (tidak tersedia), tidak pernah 0 karangan; persen CPU dan laju butuh dua sampel sehingga sampel pertama null. Tanpa daftar/nama proses asing dan tanpa path pribadi. */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SystemResources"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboard/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Statistik dashboard padat (v0.14.0 rev3, terautentikasi, hanya baca): total job per status dan jenis sepanjang riwayat tersimpan, rata-rata detik sejak job dibuat sampai succeeded (termasuk antre; null bila belum ada), dan hitungan harian per jenis menurut tanggal lokal server. Tanpa judul, path, URL, atau data pribadi. */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Jendela harian, dibatasi 7..90 */
+                    days?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DashboardStats"];
+                    };
+                };
+                /** @description days bukan angka */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/modules": {
         parameters: {
             query?: never;
@@ -2752,7 +2946,44 @@ export interface paths {
         };
         put?: never;
         post?: never;
-        delete?: never;
+        /** Hapus satu pekerjaan dari Antrean (digabung v0.14.0). Job terminal/queued dihapus atomik; job running dibatalkan dan ditunggu sampai worker berhenti sebelum barisnya dihapus. Hanya baris job yang hilang: video Pustaka, berkas, transkrip, terjemahan, playback, dan riwayat provider tetap. Sesudah berhasil, SSE mengirim event job_deleted {id}. */
+        delete: {
+            parameters: {
+                query?: {
+                    /** @description Status yang dilihat pengguna; permintaan hapus riwayat terminal tidak boleh menghapus job yang baru di-retry menjadi aktif. */
+                    expected_status?: components["schemas"]["JobStatus"];
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Baris job terhapus */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Job tidak ada atau jenisnya tidak dikenal */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Job belum berhenti atau baru berubah/diulang; baris tetap ada */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         options?: never;
         head?: never;
         patch?: never;
@@ -2859,7 +3090,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Server-Sent Events. Event `job` berisi objek Job setiap kali status/progres berubah. Event `resync` ({skipped}) berarti klien tertinggal dan harus mengambil ulang GET /api/jobs. */
+        /** Server-Sent Events. Event `job` berisi objek Job setiap kali status/progres berubah. Event `job_deleted` ({id}) dikirim sesudah baris job benar-benar terhapus. Event `resync` ({skipped}) berarti klien tertinggal dan harus mengambil ulang GET /api/jobs. */
         get: {
             parameters: {
                 query?: never;
@@ -2899,7 +3130,36 @@ export interface components {
         /** @enum {string} */
         SourceKind: "direct" | "hls" | "unknown";
         /** @enum {string} */
-        JobKind: "prepare_playback" | "transcribe" | "import_url" | "translate" | "import_cloud";
+        JobKind: "prepare_playback" | "transcribe" | "import_url" | "translate" | "import_cloud" | "trim_video";
+        /** @enum {string} */
+        TrimMode: "trim_only" | "trim_transcribe" | "trim_transcribe_translate";
+        TrimRequest: {
+            /** @description Mulai potongan dalam milidetik */
+            start_ms: number;
+            /** @description Selesai potongan dalam milidetik; minimal 1 detik sesudah mulai dan tidak melewati durasi probe server (toleransi pembulatan 1 detik di-clamp) */
+            end_ms: number;
+            mode: components["schemas"]["TrimMode"];
+            /**
+             * @description UI v0.15.0 selalu false (simpan potongan saja)
+             * @default false
+             */
+            keep_original: boolean;
+            /** @description Bahasa tujuan untuk mode terjemahan; kosong mengikuti pengaturan efektif */
+            target_language?: string | null;
+        };
+        ClipInfo: {
+            /**
+             * Format: uuid
+             * @description ID sumber hanya selama sumber dipertahankan
+             */
+            source_media_id?: string | null;
+            source_name: string;
+            start_ms: number;
+            end_ms: number;
+            source_duration_ms?: number | null;
+            mode: components["schemas"]["TrimMode"];
+            source_kept: boolean;
+        };
         /**
          * @description succeeded = completed pada instruksi master; nama proyek dipertahankan demi kompatibilitas
          * @enum {string}
@@ -3282,6 +3542,8 @@ export interface components {
             overrides: components["schemas"]["VideoOverrides"] | null;
             /** @description Ringkasan terjemahan per bahasa tujuan */
             translations: components["schemas"]["TranslationInfo"][];
+            /** @description Rentang asal bila media ini hasil potong video; tidak ada pada metadata lama */
+            clip?: components["schemas"]["ClipInfo"] | null;
         };
         Job: {
             /** Format: uuid */
@@ -3306,6 +3568,41 @@ export interface components {
             total: number;
             limit: number;
             offset: number;
+        };
+        DashboardStats: {
+            /** @description Unix detik */
+            generated_at: number;
+            days: number;
+            totals: {
+                queued: number;
+                running: number;
+                succeeded: number;
+                failed: number;
+                cancelled: number;
+                /** @description Rata-rata updated_at-created_at job succeeded; null bila belum ada */
+                avg_completion_secs: number | null;
+            };
+            by_kind: {
+                kind: components["schemas"]["JobKind"];
+                total: number;
+                succeeded: number;
+                failed: number;
+                active: number;
+                avg_completion_secs: number | null;
+            }[];
+            /** @description Hanya hari yang mempunyai job; hari kosong tidak dikirim */
+            daily: {
+                /** @description Tanggal lokal server YYYY-MM-DD hari job dibuat */
+                day: string;
+                prepare_playback: number;
+                transcribe: number;
+                import_url: number;
+                translate: number;
+                import_cloud: number;
+                trim_video: number;
+                failed: number;
+                total: number;
+            }[];
         };
         JobCounts: {
             queued: number;
@@ -3347,6 +3644,52 @@ export interface components {
             succeeded: number;
             duration_ms: number;
             error: string | null;
+        };
+        SystemResources: {
+            /** @description Unix detik sampel */
+            sampled_at: number;
+            /** @description Jarak ke sampel sebelumnya; null pada sampel pertama */
+            sample_interval_ms: number | null;
+            cpu: {
+                /** @description Persen sibuk seluruh inti sejak sampel sebelumnya; null sampel pertama/tidak terbaca */
+                percent: number | null;
+                logical_cores: number | null;
+            };
+            memory: {
+                total_bytes: number | null;
+                /** @description total dikurangi MemAvailable */
+                used_bytes: number | null;
+                available_bytes: number | null;
+                percent: number | null;
+            };
+            gpu: {
+                /** @description gpu_busy_percent sysfs amdgpu; null bila tidak terbaca */
+                percent: number | null;
+                temperature_c: number | null;
+                vram_used_bytes: number | null;
+                vram_total_bytes: number | null;
+            };
+            disk: {
+                /** @description Filesystem folder storage */
+                total_bytes: number | null;
+                used_bytes: number | null;
+                available_bytes: number | null;
+                percent: number | null;
+            };
+            network: {
+                /** @description Seluruh antarmuka non-loopback; null sampel pertama */
+                rx_bytes_per_sec: number | null;
+                tx_bytes_per_sec: number | null;
+            };
+            modules: {
+                id: string;
+                /** @description Hanya PID modul milik supervisor atau Core */
+                pid: number | null;
+                /** @description Persen satu inti, dapat di atas 100; null belum dua sampel */
+                cpu_percent: number | null;
+                /** @description VmRSS proses */
+                memory_bytes: number | null;
+            }[];
         };
         /** @description Browser hanya boleh mengirim konfirmasi ini; command/path/argumen/port/URL/environment/sinyal ditolak. */
         ModuleActionRequest: {
